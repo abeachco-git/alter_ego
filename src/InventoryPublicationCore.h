@@ -112,7 +112,9 @@ inline void RetainStorageDetails(ReadModel& next,const ReadModel& previous){
 }
 inline void ProjectStorageDetails(NativeInventory::LiveItemEvidence& row,int64_t login){
     auto& s=row.slot;
-    if(RefreshEngine::PreferInGame(row.priorCountUs,row.apiUs)&&row.priorCountUs/1000000>=login)s.count=row.priorCount;
+    if(!NativeInventory::LiveQuantityKnown(s)&&RefreshEngine::PreferInGame(row.priorCountUs,row.apiUs)&&row.priorCountUs/1000000>=login){
+        s.count=row.priorCount;s.liveQuantityZero=row.priorCount==0&&NativeInventory::LivePositionScope(s);
+    }
     if(!row.priorDetails)return;
     const auto& prior=*row.priorDetails;
     auto facts=s.liveBinding.value_or(ItemBinding::Facts{});
@@ -722,7 +724,7 @@ inline std::map<ScopeKey,StorageFreshnessSummary> StorageDisplayObservations(
         if(v.inventory.privateReadFailed||v.blockedCredentials.count(row.slot.account)||!selected.QualifiedLive(row)||row.observedUs<=0)continue;
         const auto& slot=row.slot;
         auto stamp=row.observedUs;
-        if(row.priorCountUs>0&&slot.count>0)stamp=std::min(stamp,row.priorCountUs);
+        if(row.priorCountUs>0&&LiveQuantityKnown(slot))stamp=std::min(stamp,row.priorCountUs);
         add({slot.account,slot.scope,slot.character},true,stamp/RefreshEngine::MicrosPerSecond);
     }
     const auto items=[&](const auto& rows){

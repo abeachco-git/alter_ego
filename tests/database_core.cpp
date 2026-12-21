@@ -3311,6 +3311,36 @@ int case_database_core(int, char**) {
             replacement.item=0;save(100000030,{replacement});check(db,{"0/1","0/3"},true);
             replacement.item=97;replacement.capacity=4;save(100000031,{replacement});check(db,{},false);
         }
+        // Qualified zero survives persistence and reopening, does not borrow
+        // older positive API quantities, and remains separate from unknown.
+        for(auto domain:{L::Domain::Bank,L::Domain::Shared,L::Domain::Bags}){
+            const std::string scope=L::Scope(domain);
+            const auto character=domain==L::Domain::Bags?std::string("Hero"):std::string{};
+            LS::Field zero{GWL_ITEM_POSITION,0,0,11,0,0};zero.quantityZero=true;
+            const auto save=[&](int64_t stamp,LS::Field f){
+                DB::Transaction tx(db);assert(LS::Store(db,domain,address,stamp,{f}));tx.Commit();
+            };
+            save(100000040,zero);
+            {
+                C::AccountCacheConnection reopened(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+                const auto rows=LS::Read(reopened,domain,address);
+                const auto current=std::find_if(rows.begin(),rows.end(),[](const auto& row){return row.field.kind==GWL_ITEM_POSITION&&row.field.container==0&&row.field.position==0;});
+                assert(current!=rows.end()&&current->field.quantityZero&&current->field.QuantityKnown());
+                std::vector<AlterEgo::NativeInventory::LiveItemEvidence> evidenceRows;
+                LS::AppendItemEvidence(reopened,evidenceRows);
+                const auto observed=std::find_if(evidenceRows.begin(),evidenceRows.end(),[&](const auto& row){return row.slot.scope==scope&&row.slot.character==character&&row.slot.id==11&&row.observedUs==100000040;});
+                assert(observed!=evidenceRows.end()&&AlterEgo::NativeInventory::LiveQuantityKnown(observed->slot)&&observed->slot.count==0);
+                assert(LS::ReadConflicts(reopened).count({address.account,scope,character}));
+            }
+            auto unknown=zero;unknown.quantityZero=false;
+            save(100000041,unknown);
+            std::vector<AlterEgo::NativeInventory::LiveItemEvidence> evidenceRows;
+            LS::AppendItemEvidence(db,evidenceRows);
+            const auto observed=std::find_if(evidenceRows.begin(),evidenceRows.end(),[&](const auto& row){return row.slot.scope==scope&&row.slot.character==character&&row.slot.id==11&&row.observedUs==100000041;});
+            assert(observed!=evidenceRows.end()&&!AlterEgo::NativeInventory::LiveQuantityKnown(observed->slot)&&observed->priorCount==0&&observed->priorCountUs==100000040);
+            auto positive=zero;positive.quantityZero=false;positive.quantity=10;save(100000042,positive);
+            auto empty=unknown;empty.item=0;save(100000043,empty);
+        }
         db.Verify();
     }
     {

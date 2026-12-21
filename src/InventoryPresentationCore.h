@@ -176,7 +176,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
     for(const auto& row:source.liveItems){
         const auto& slot=row.slot;
         if(slot.id!=item||!allowed(slot.account)||!admission.Matches(row)||
-           !display.DisplayLive(row)||!LiveDisplayItem(slot))continue;
+           !display.DisplayLive(row)||(!LiveDisplayItem(slot)&&!slot.liveQuantityZero))continue;
         Row visual;
         visual.slot=slot;visual.name=row.name;visual.rarity=row.rarity;visual.type=row.type;visual.chat=row.chat;
         visual.subtype=row.subtype;visual.armorWeight=row.armorWeight;

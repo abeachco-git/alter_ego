@@ -283,7 +283,7 @@ inline bool row(const GWL_ItemRow& r) noexcept {
         return no_value(r.item_id)&&no_value(r.quantity)&&no_value(r.bag_capacity);
     return optional_id(r.item_id)&&value(r.quantity)&&value(r.bag_capacity)&&
         (r.item_id.state!=GWL_VALUE_KNOWN||r.item_id.value!=0)&&
-        (r.quantity.state!=GWL_VALUE_KNOWN||r.quantity.value!=0)&&
+        (r.kind==GWL_ITEM_POSITION||r.quantity.state!=GWL_VALUE_KNOWN||r.quantity.value!=0)&&
         (r.kind==GWL_BAG_POSITION||no_value(r.bag_capacity));
 }
 inline bool row(const GWL_MaterialRow& r) noexcept {return r.item_id&&!r.reserved&&value(r.quantity);}

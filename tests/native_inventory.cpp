@@ -1665,9 +1665,14 @@ int case_native_inventory(int,char**){
         GWL_ItemRow empty{GWL_ITEM_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
         L::Extent flat{2,{},true};
         auto occupiedZero=first;occupiedZero.quantity=known(0);
-        assert(!gwl_contract::row(occupiedZero));
-        assert(!L::QualifyReply(L::Domain::Bank,"account","",GWL_PARTIAL,{occupiedZero}));
-        assert(!L::QualifyReply(L::Domain::Shared,"account","",GWL_PARTIAL,{occupiedZero}));
+        assert(gwl_contract::row(occupiedZero));
+        for(const auto domain:{L::Domain::Bank,L::Domain::Shared}){
+            const auto zero=L::QualifyReply(domain,"account","",GWL_OK,{occupiedZero,empty});
+            assert(zero&&zero->completePositions&&zero->values.slots.front().id==11&&
+                zero->values.slots.front().count==0&&LiveQuantityKnown(zero->values.slots.front()));
+            const auto boundZero=L::QualifyBoundReply(domain,"account","",GWL_OK,{{occupiedZero,{}},{empty,{}}},true);
+            assert(boundZero&&LiveQuantityKnown(boundZero->values.slots.front()));
+        }
         auto admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{first,empty});
         assert(admitted&&admitted->completePositions&&admitted->values.slots.size()==2);
         assert(admitted->values.slots.front().id==11&&admitted->values.slots.front().count==5);
@@ -1698,7 +1703,8 @@ int case_native_inventory(int,char**){
         L::Extent bagLayout{0,{2u,0u},true};
         GWL_ItemRow bag{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(2)};
         GWL_ItemRow absentBag{GWL_BAG_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
-        assert(!L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{bag,occupiedZero}));
+        const auto bagZero=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{bag,occupiedZero});
+        assert(bagZero&&bagZero->values.slots.front().id==11&&LiveQuantityKnown(bagZero->values.slots.front()));
         admitted=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{empty,absentBag,first,bag});
         assert(admitted&&admitted->completePositions&&admitted->values.containers.size()==2);
         assert(admitted->values.containers[0].capacity==2&&!admitted->values.containers[1].item);
@@ -4672,6 +4678,16 @@ INSERT INTO character_identity_pending VALUES('A',1);
                 auto sources=I::StorageDisplayObservations(publication,display,{},101);
                 assert(sources.at({"a",scope,name}).live.count&&!sources.at({"a",scope,name}).api.count);
             }
+            fixture.liveItems.front().slot.liveQuantityZero=true;
+            const InventoryDisplaySelection zeroSelection(fixture,receipt);
+            assert(zeroSelection.Replaced(fixture.rows.front())&&LiveQuantityKnown(fixture.liveItems.front().slot));
+            I::ReadModel zeroModel;zeroModel.inventory=fixture;
+            const InventoryDisplaySelection zeroDisplay(zeroModel.inventory,receipt);
+            const auto zeroSources=I::StorageDisplayObservations(zeroModel,zeroDisplay,{},101);
+            assert(zeroSources.at({"a",scope,name}).live.count&&!zeroSources.at({"a",scope,name}).api.count);
+            assert(PhysicalItemQuantity(&fixture.rows.front(),&fixture.liveItems.front())==0);
+            const auto zeroDetail=PrepareSelectedItem(fixture,{0},42,{},false,[](const auto&){return true;},receipt);
+            assert(zeroDetail.personalTotal==0&&!zeroDetail.unknownQuantity);
         }
         model.inventory.liveItems[0].slot.count=1;
         WalletRow wallet;wallet.account="a";wallet.id=1;wallet.value=0;

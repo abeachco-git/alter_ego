@@ -47,6 +47,7 @@ struct Slot {
     bool physicalLiveArmory=false; // derived account unlock quantity, never loose stock
     bool armoryQuantityUnknown=false; // identified member, no qualified quantity
     bool equipmentQuantityIncomplete=false; // known contribution, unresolved additional instances
+    bool liveQuantityZero=false; // qualified occupied positional zero, distinct from unknown
 };
 inline bool PhysicalLiveQuantity(const Slot& s){return s.physicalLiveSocket||s.physicalLiveEquipment||s.physicalLiveArmory;}
 inline void ApplyBinding(Slot& s,const ItemBinding::Facts& f){
@@ -60,12 +61,12 @@ inline std::optional<Slot> BindingOverride(const Slot& api,const Slot& live){
        (live.count>0&&api.count!=live.count))return {};
     Slot out=api;ApplyBinding(out,*live.liveBinding);return out;
 }
-// The positional Live wire has no known-zero occupied item. A zero count
-// with a nonzero item in this display-only projection means unavailable,
-// never zero stock. Material observations retain genuine zero balances.
+// Qualified positional zero and unknown are distinct even though both have
+// a numeric count of zero. Legacy unknowns remain unknown; material balances
+// and equipped references retain their independent field contracts.
 inline bool LivePositionScope(const Slot& s){return s.scope=="Bags"||s.scope=="Bank"||s.scope=="Shared inventory";}
 inline bool QuantityIncomplete(const Slot& s){return s.equipmentQuantityIncomplete||s.armoryQuantityUnknown;}
-inline bool LiveQuantityKnown(const Slot& s){return !s.armoryQuantityUnknown&&!(s.id&&s.count==0&&(LivePositionScope(s)||s.equipmentReference));}
+inline bool LiveQuantityKnown(const Slot& s){return !s.armoryQuantityUnknown&&!(s.id&&s.count==0&&((LivePositionScope(s)&&!s.liveQuantityZero)||s.equipmentReference));}
 inline bool LiveUsageOnly(const Slot& s){return s.equipmentReference;}
 // Usage alone leaves ownership unestablished, but does not add unknown stock.
 inline bool LiveOwnershipUnknown(const Slot& s,int64_t known){
@@ -100,7 +101,7 @@ struct LiveItemEvidence {
     };
     std::shared_ptr<const Details> priorDetails{};
     bool browsingDetails=false;
-    bool UsingHistory()const{return browsingDetails||(priorCountUs>0&&slot.count>0);}
+    bool UsingHistory()const{return browsingDetails||(priorCountUs>0&&LiveQuantityKnown(slot));}
 };
 // Historical bag display evidence is not an active gameplay receipt.
 using BagOwner=std::pair<std::string,std::string>;

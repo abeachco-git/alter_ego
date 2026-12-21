@@ -173,9 +173,9 @@ std::vector<InventorySearchGroup> SearchInventory(const Projection& projection,
         if(showResults&&live.HasReceipts())
             for(const auto& row:projection.liveItems){
                 const auto& s=row.slot;
-                // Explicit semantic material zero remains inspectable in the
+                // Explicit material or positional zero remains inspectable in the
                 // physical view. Do not enumerate zero balances as held items.
-                const bool materialZero=s.scope=="Materials"&&s.id&&s.count==0&&
+                const bool materialZero=(s.scope=="Materials"||s.liveQuantityZero)&&s.id&&s.count==0&&
                     physical;
                 if((!LiveDisplayItem(s)&&!materialZero)||!live.Matches(row)||!display.DisplayLive(row)||
                     !freshnessMatches(!live.Retained(row))||

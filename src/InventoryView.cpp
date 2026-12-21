@@ -786,7 +786,7 @@ void RenderInventory(const std::string& selectedAccount,const std::function<void
                 const auto bg=ImGui::ColorConvertFloat4ToU32(ImVec4(color.x*.18f,color.y*.18f,color.z*.18f,1.f));
                 const auto border=ImGui::ColorConvertFloat4ToU32(dim?ImVec4(color.x*.55f,color.y*.55f,color.z*.55f,.85f):color);
                 const auto url=current?current->icon_url:meta?meta->icon:std::string{};
-                const auto hit=UI::CatalogTile("##slot",size,slot.count>0||slot.armoryQuantityUnknown||(live&&LiveDisplayItem(slot))||!url.empty()?slot.id:0,url,active,bg,border,
+                const auto hit=UI::CatalogTile("##slot",size,slot.count>0||slot.armoryQuantityUnknown||(live&&(LiveDisplayItem(slot)||slot.liveQuantityZero))||!url.empty()?slot.id:0,url,active,bg,border,
                     dim?IM_COL32(160,160,160,110):IM_COL32_WHITE);
                 const auto count=equipmentCell?equipmentCell->RetrievedQuantity():PhysicalItemQuantity(row,live);
                 // Armory ownership is account-wide, not a character stack.

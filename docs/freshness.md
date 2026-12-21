@@ -235,3 +235,5 @@ Required Skins coverage: public skin catalog and account wardrobe. Required Achi
 ### Live observation freshness (D10.5.1)
 
 Superseded as a standalone policy by [D16](#d16--observation-selection-and-acquisition) and the current receipt/session distinction above. [Historical evidence](https://github.com/abeachco-git/alter_ego/blob/99cd7eb80ad4ca4be254f38f207b05416e401486/docs/freshness.md#live-observation-freshness-d1051).
+
+Qualified occupied positional zero is distinct from an unavailable quantity. The private cache preserves the explicit zero marker and historical zero evidence independently of the item identity, through restart. A qualified zero supersedes older positive stock; a successfully observed null slot remains empty, and a recognized null singleton quantity accessor yields one. No failed read becomes zero or empty.

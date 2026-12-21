@@ -88,9 +88,8 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
         slot.position=bags?std::to_string(row.container)+"/"+std::to_string(row.position):std::to_string(row.position);
         if(row.state==GWL_SLOT_OCCUPIED){
             if(!Known(row.item_id))continue;
-            if(Known(row.quantity)&&!row.quantity.value)return {};
             slot.id=row.item_id.value;
-            if(Known(row.quantity))slot.count=row.quantity.value;
+            if(Known(row.quantity)){slot.count=row.quantity.value;slot.liveQuantityZero=row.quantity.value==0;}
             // Quantity is independent of the fully observed coordinate.
         }
         // No binding, stat, charge, socket or instance identity is available
