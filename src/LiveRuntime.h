@@ -26,7 +26,7 @@ struct Snapshot {
     uint64_t capabilities=0,suspendedCapabilities=0,coolingCapabilities=0;
     uint64_t degradedOperations=0,acceptedOperations=0,captureWaiting=0;
     Continuity continuity;
-    std::array<FailurePolicy::Entry,26> operationHealth{};
+    std::array<FailurePolicy::Entry,27> operationHealth{};
     std::optional<uint32_t> abiMinor;
     std::optional<ReleaseOffer> candidate;
     std::optional<Identity> selectedIdentity,mappedIdentity;
@@ -263,6 +263,8 @@ struct RetainedConfigurationObservation {
     std::shared_ptr<const Configuration::Persistence::BrowsingBodies> bodies{};
     int64_t sessionLogin=0;
     Configuration::Persistence::ScopeReceipt buildScope{},equipmentScope{};
+    // Complete ALL position evidence, never inferred from optional fields or groups.
+    bool instancePositionsComplete=false;
     CharacterScopes::LiveCoverage Coverage(const CharacterIdentity::Address& current,int64_t login,
         const Character& retrieved)const{
         CharacterScopes::LiveCoverage result;
@@ -487,6 +489,7 @@ Observation<GWL_EquipmentAppearanceRow> ReadAppearance(const GWL_Request& issued
 Observation<GWL_ItemRow> ReadInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_ItemRow> ReadSharedInventory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
+Observation<GWL_ArmoryRow> ReadArmory(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_MaterialRow> ReadMaterials(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_CollectionRow> ReadCollections(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);
 Observation<GWL_WalletRow> ReadWallet(const GWL_Request& issued,uint32_t capacity,const CurrentContext& current);

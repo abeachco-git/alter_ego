@@ -451,6 +451,22 @@ typedef struct GWL_ApiV1_8 {
     GWL_ApiV1_7 instances;
     GWL_ReadAchievements read_achievements;
 } GWL_ApiV1_8;
+/* ABI 1.9: account Legendary Armory unlocked quantities, not equipment use.
+ * OK establishes complete identified membership of an initialized map;
+ * PARTIAL establishes only returned members. Quantity is independent:
+ * unknown is not zero. Empty/uninitialized membership is not yet qualified. */
+#define GWL_ABI_ARMORY_MINOR 9u
+#define GWL_CAP_LEGENDARY_ARMORY (UINT64_C(1)<<26)
+#define GWL_MAX_ARMORY_ROWS 4096u
+typedef struct GWL_ArmoryRow {
+    uint32_t item_id,reserved;
+    GWL_U32 unlocked;
+} GWL_ArmoryRow;
+typedef GWL_Status (GWL_CALL *GWL_ReadArmory)(uint32_t,const GWL_Request*,GWL_Result*,GWL_ArmoryRow*,uint32_t);
+typedef struct GWL_ApiV1_9 {
+    GWL_ApiV1_8 achievements;
+    GWL_ReadArmory read_armory;
+} GWL_ApiV1_9;
 typedef GWL_Status (GWL_CALL *GWL_Discover)(uint32_t,uint32_t,uint32_t,GWL_Api*);
 GWL_EXPORT GWL_Status GWL_CALL GW2Live_GetInterface(uint32_t major,uint32_t minor,uint32_t capacity,GWL_Api* output);
 #ifdef __cplusplus

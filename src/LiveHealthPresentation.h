@@ -11,7 +11,7 @@ inline constexpr Domain Domains[]={
     {GWL_CAP_BANK,"Bank",true},{GWL_CAP_MATERIALS,"Materials",true},
     {GWL_CAP_COLLECTIONS,"Collections",true},{GWL_CAP_WALLET,"Wallet",true},
     {GWL_CAP_VAULT,"Wizard's Vault",true},{GWL_CAP_RANGER_PETS,"Ranger pets",false},
-    {GWL_CAP_ACHIEVEMENTS,"Clears achievements",true},{GWL_CAP_FAST_LOAD,"Fast Load",false},{GWL_CAP_CHARACTER_LOCATION,"Character location",false}
+    {GWL_CAP_LEGENDARY_ARMORY,"Legendary Armory",true},{GWL_CAP_ACHIEVEMENTS,"Clears achievements",true},{GWL_CAP_FAST_LOAD,"Fast Load",false},{GWL_CAP_CHARACTER_LOCATION,"Character location",false}
 };
 template<size_t N> inline const FailurePolicy::Entry& Entry(const std::array<FailurePolicy::Entry,N>& entries,uint64_t bit){
     // All callers use the fixed single-bit base domains above.

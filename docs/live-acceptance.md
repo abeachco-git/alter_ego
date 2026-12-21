@@ -1,9 +1,41 @@
 # Live acceptance and regression scenarios
 
+## Inventory acquisition coverage — qualified DLL #1987; owner gameplay/API Activity check pending
 
-## Live Clears — pending gameplay verification on #1966 with ABI 1.8 foundation #178
+- With ordinary Inventory browsing and qualified current Live Bank, Bags, Shared inventory, Wallet and Materials, inspect actual automatic HTTP activity over an eligible interval; complete positions and quantities and covered recorded balance keys must suppress redundant requests. Repeat with explicit zero/empty, unknown quantities, a genuine API-only currency/material key, binding/transfer filters, Live disabled and explicit Refresh. Selected API-only facts must keep their original source and age; the tooltip is not an HTTP activity log. No whole membership inference from a provider subset. Other consumers retain their independent operational requirements.
 
-- With public definitions available, compare daily fractal tier and recommendation clears, current raid bounties, weekly raid-wing progress and weekly encounters with the Hero panel. Complete one outstanding recommendation or encounter with automatic API acquisition disabled and check the next visible-demand native observation. Re-enable automatic retrieval and compare source/coverage, zero versus unknown, and an explicit manual refresh. Retain independent API fallback for unmatched weekly objective geometry; a label/geometry gap must not fabricate completion. Switch account or zone and check identity isolation. Owner already confirmed native reset transitions; no additional reset capture requested. General Achievements UI is deferred.
+## Inventory selected data and freshness — qualified DLL #1986; owner gameplay check pending
+
+- Spend a wallet balance to zero, withdraw the last stored material, empty a shared inventory cell, and move a bag/bank/equipment item while older positive API records are still retained. Verify View as Inventory shows material and wallet zeros; other views retain their existing Hide Zero and quantity filters. Compare actual values/positions and source ages in each view and details with the footer/tooltip. An independently selected Live fact must not show an API contribution merely because API metadata or acquisition remains outstanding.
+- Exercise Bags, Equipment, Bank, Shared inventory, Materials, Wallet and Legendary Armory, including no API receipt and genuinely partial/unknown Live data. Verify real API-only Delivery box and guild data, retained history, manual refresh and Live disablement using the existing freshness policy. Missing/uninitialized native data must remain unknown, not manufactured zero. Offline regressions are not confirmation of current in-game capture.
+
+## Retained Live arbitration and Inventory source selection — qualified DLL #1974; owner gameplay check pending
+
+- On Nul Sul, unequip a sword into a bag with Inventory visible; verify the next accepted Live observation removes the old equipped location from the normal Equipment grid and the bag position appears. Re-equip and switch templates; retain real inactive uses, standalone tools and outstanding API-only facts. Partial template evidence must not invent absence; old unresolved locations are historical, not current equipped tiles.
+- Switch characters and move items through Bags, Bank, Shared inventory and Materials; verify independently observed positions/quantities, explicit empties/zero, source summary, and no false freshness invalidation while Live reads are pending. Verify API remainder, manual sync, normal propagation and precedence, Live disable, and independent Statistics/Characters/Compare/Clears/Vault demand. Offline qualification is not an in-game capture.
+
+## Inventory API batching — qualified DLL #1973; owner API Activity check pending
+
+- In visible Items with multiple exact same-account characters independently due for both Bags and Equipment, observe named `/v2/characters?ids=...` summaries of at most 20, active/original first. Check manual full Items with multiple selected characters includes only exact selections; narrow Bags or Equipment keeps its own endpoint. No extra timer or rounding.
+- With Live enabled, qualified Bags coverage leaves independent Equipment retrieval narrow; verify recent Live evidence is not overwritten by API, disabling either automatic dataset stops automatic combined retrieval, other linked accounts remain independent, and no API fan-out follows a timeout or rate limit. Observe separate API-only storage endpoints and normal stagger/propagation/retry behavior. Test in-game counts; offline gates are not a capture of live traffic.
+
+
+## Inventory legendary ownership — qualified DLL #1971; owner gameplay check pending
+
+- On Muls, selected legendary Superior Rune of Infiltration and legendary-selected sigils must show zero with Hide Zero disabled and disappear with Hide Zero enabled. Ordinary same-name runes/sigils retain installed ownership; actual legendary unlock counts remain in the Armory.
+- Select each legendary relic effect across characters, including Peitha, Fireworks and Fractal: each effect has zero physical quantity, with the one Legendary Relic owned in the Armory. Verify both API-only and Live browsing, character/storage filters, List/Groups/Physical, refresh and retained templates. Single-location disclosures expand to the actual location without an enormous other-location count. Verify ordinary relics, stat-selectable gear, legendary armor/weapons/trinkets, infusions and genuine unknown positional quantities remain distinct and unchanged.
+
+<a id="legendary-upgrade-effects-and-stat-selectable-weapons--pending-qualification-and-owner-gameplay-check"></a>
+
+## Legendary upgrade effects and stat-selectable weapons — qualified DLL #1970; owner gameplay check pending
+
+- Nul Sul: replace one of six ordinary Dragonhunter runes with a legendary rune configured to Dragonhunter; Compare and Characters health should report a match. Change its effect and verify the difference returns. Repeat using a selected legendary sigil, both terrestrial sets and aquatic weapons/breather. Check an ordinary stat-selectable weapon against the same required selected stat and weapon type, then change either; exact-item mode should still distinguish different physical weapon IDs. Confirm Inventory ownership and saved item links remain unchanged.
+
+<a id="live-clears--pending-gameplay-verification-on-1966-with-abi-18-foundation-178"></a>
+
+## Live Clears — initial owner confirmation on the ABI 1.8 integration; remaining gameplay checks
+
+- With public definitions available, compare daily fractal tier and recommendation clears, current raid bounties, weekly raid-wing progress and weekly encounters with the Hero panel. Complete one outstanding recommendation or encounter with automatic API acquisition disabled and check the next visible-demand native observation. Re-enable automatic retrieval and compare source/coverage, zero versus unknown, and an explicit manual refresh. Retain independent API fallback for unmatched weekly objective geometry; a label/geometry gap must not fabricate completion. Switch account or zone and check identity isolation. Owner reported Clears working and already confirmed native reset transitions; no additional reset capture requested. General Achievements UI is deferred.
 
 ## Shared refresh footer — pending in-game verification on #1962
 
@@ -145,7 +177,7 @@ Owner closed the engineering program and historical acceptance assignments on 20
 
 ## Earlier owner closures
 
-- [x] P0 shutdown corrective package — owner closed 2026-12-10; the previously recorded actual-unmap toolchain failure is not asserted to have passed. [Evidence](p0-shutdown-qualification.md).
+- [x] P0 shutdown corrective package — owner closed 2026-12-10; the closure did not assert the earlier actual-unmap gate passed. Subsequent main #1969 qualified the native-thread UCRT fixture (32 complete cycles); full game acceptance remains separate. [Evidence](p0-shutdown-qualification.md).
 - [x] Production seed integration, D3 startup responsiveness and delivered Statistics dashboard — owner closed 2026-12-07.
 - [x] Startup efficiency A/A1, B/B1/B2 and C/C1 — owner closed 2026-12-08.
 

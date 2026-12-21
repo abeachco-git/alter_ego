@@ -69,7 +69,7 @@ def migrate_private(db):
     version = rev1_constant("AccountCacheSchemaVersion")
     source = (ROOT / "src/AccountCacheRevision2.cpp").read_text(encoding="utf-8")
     blocks = re.findall(r'R"SQL\((.*?)\)SQL"', source, re.S)
-    if version != 23 or len(blocks) != 3:
+    if version != 26 or len(blocks) != 3:
         raise RuntimeError("Unrecognized private cache migration")
     # Revision 18 is declared before the revision 2 data backfill in the
     # C++ translation unit; source order is not migration order.
@@ -159,13 +159,26 @@ def migrate_private(db):
     anonymous_traits = re.findall(r'R"SQL\((.*?)\)SQL"', revision23, re.S)
     if len(anonymous_traits) != 1 or "private_live_configuration_values_v22" not in anonymous_traits[0]:
         raise RuntimeError("Unrecognized anonymous trait revision")
+    revision24 = (ROOT / "src/AccountCacheRevision24.h").read_text(encoding="utf-8")
+    armory_ownership = re.findall(r'R"SQL\((.*?)\)SQL"', revision24, re.S)
+    if (len(armory_ownership) != 1 or "CREATE TABLE private_live_armory_extent" not in armory_ownership[0]
+            or "CREATE TABLE private_live_armory_members" not in armory_ownership[0]):
+        raise RuntimeError("Unrecognized private Armory ownership revision")
+    revision25 = (ROOT / "src/AccountCacheRevision25.h").read_text(encoding="utf-8")
+    known_zero = re.findall(r'R"SQL\((.*?)\)SQL"', revision25, re.S)
+    if len(known_zero) != 1 or "ADD COLUMN quantity_zero" not in known_zero[0]:
+        raise RuntimeError("Unrecognized known-zero storage revision")
+    revision26 = (ROOT / "src/AccountCacheRevision26.h").read_text(encoding="utf-8")
+    wallet_coverage = re.findall(r'R"SQL\((.*?)\)SQL"', revision26, re.S)
+    if len(wallet_coverage) != 1 or "CREATE TABLE native_wallet_live_coverage" not in wallet_coverage[0]:
+        raise RuntimeError("Unrecognized complete wallet revision")
     assert db.execute("PRAGMA user_version").fetchone() == (1,)
     assert db.execute("PRAGMA application_id").fetchone() == (rev1_constant("AccountCacheApplicationId"),)
     prior = db.execute("SELECT * FROM native_wallet ORDER BY account,currency_id").fetchall()
     prior_snapshots = db.execute("SELECT account,fetched_at FROM achievement_snapshots ORDER BY account").fetchall()
     prior_progress = db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall()
     prior_bits = db.execute("SELECT * FROM achievement_completed_bits ORDER BY account,achievement_id,bit").fetchall()
-    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join((wallet_schema, wallet_backfill)) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + "\nPRAGMA user_version=17;\n" + achievement_projection + "\nPRAGMA user_version=18;\n" + storage_binding[0] + "\nPRAGMA user_version=19;\n" + equipment_binding[0] + "\nPRAGMA user_version=20;\n" + extended_configuration[0] + "\nPRAGMA user_version=21;\n" + empty_stat[0] + "\nPRAGMA user_version=22;\n" + anonymous_traits[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
+    db.executescript("BEGIN IMMEDIATE;\n" + "\n".join((wallet_schema, wallet_backfill)) + "\nPRAGMA user_version=2;\n" + extra[0] + "\nPRAGMA user_version=3;\n" + storage[0] + "\nPRAGMA user_version=4;\n" + materials[0] + "\nPRAGMA user_version=5;\n" + coverage[0] + "\nPRAGMA user_version=6;\n" + optional_quantity[0] + "\nPRAGMA user_version=7;\n" + empty_configuration[0] + "\nPRAGMA user_version=8;\n" + skin_configuration[0] + "\nPRAGMA user_version=9;\n" + quantity_evidence[0] + "\nPRAGMA user_version=10;\n" + build_evidence[0] + "\nPRAGMA user_version=11;\n" + dye_evidence[0] + "\nPRAGMA user_version=12;\n" + socket_evidence[0] + "\nPRAGMA user_version=13;\n" + sparse_build[0] + "\nPRAGMA user_version=14;\n" + empty_build[0] + "\nPRAGMA user_version=15;\n" + wallet_fallback[0] + "\nPRAGMA user_version=16;\n" + independent_build[0] + "\nPRAGMA user_version=17;\n" + achievement_projection + "\nPRAGMA user_version=18;\n" + storage_binding[0] + "\nPRAGMA user_version=19;\n" + equipment_binding[0] + "\nPRAGMA user_version=20;\n" + extended_configuration[0] + "\nPRAGMA user_version=21;\n" + empty_stat[0] + "\nPRAGMA user_version=22;\n" + anonymous_traits[0] + "\nPRAGMA user_version=23;\n" + armory_ownership[0] + "\nPRAGMA user_version=24;\n" + known_zero[0] + "\nPRAGMA user_version=25;\n" + wallet_coverage[0] + f"\nPRAGMA user_version={version};\nCOMMIT;")
     assert db.execute("SELECT count(*) FROM private_live_configuration_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_storage_values").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM private_live_material_values").fetchone() == (0,)
@@ -176,6 +189,7 @@ def migrate_private(db):
     assert db.execute("SELECT count(*) FROM native_wallet_provenance WHERE source='api-legacy'").fetchone() == (len(prior),)
     assert db.execute("SELECT count(*) FROM native_wallet_api_observations").fetchone() == (2,)
     assert db.execute("SELECT count(*) FROM native_wallet_api_fallback").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM native_wallet_live_coverage").fetchone() == (0,)
     assert db.execute("PRAGMA user_version").fetchone() == (version,)
     assert db.execute("SELECT account,fetched_at,observed_us FROM achievement_snapshots ORDER BY account").fetchall() == [row + (None,) for row in prior_snapshots]
     assert db.execute("SELECT * FROM achievement_progress ORDER BY account,id").fetchall() == [row + (None,) for row in prior_progress]
@@ -194,6 +208,21 @@ def migrate_private(db):
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
     db.execute("ROLLBACK TO revision23_fixture")
     db.execute("RELEASE revision23_fixture")
+    # The new account ownership schema keeps zero separate from unknown and
+    # preserves quantities independent of membership. Roll back test records.
+    assert db.execute("SELECT count(*) FROM private_live_armory_extent").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM private_live_armory_members").fetchone() == (0,)
+    db.execute("SAVEPOINT revision24_fixture")
+    db.execute("INSERT INTO private_live_armory_extent VALUES(?,?,?)", ("Revision24.1001", 100, 100))
+    db.executemany("INSERT INTO private_live_armory_members VALUES(?,?,?,?,?)",
+                   (("Revision24.1001", 1, 100, 0, 100),
+                    ("Revision24.1001", 2, 100, None, 0),
+                    ("Revision24.1001", 3, 100, 7, 100)))
+    assert db.execute("SELECT item_id,quantity,quantity_us FROM private_live_armory_members ORDER BY item_id").fetchall() == [
+        (1, 0, 100), (2, None, 0), (3, 7, 100)]
+    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    db.execute("ROLLBACK TO revision24_fixture")
+    db.execute("RELEASE revision24_fixture")
 
 
 def seed(cache, public, market, library, mode, sync, scale, durable_sync):

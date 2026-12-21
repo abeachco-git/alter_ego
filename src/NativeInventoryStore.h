@@ -12,6 +12,7 @@
 #include <tuple>
 #include <optional>
 #include <functional>
+#include <string_view>
 namespace AlterEgo::NativeInventory {
 struct ScopeState {std::string account,scope,character,status;int64_t attempted=0,success=0;
     // Read projection only: newer independently verified storage evidence
@@ -20,8 +21,50 @@ struct ScopeState {std::string account,scope,character,status;int64_t attempted=
     // Aggregate warning remains, but item-scoped contradictions are not
     // a structural scope failure and cannot fence unrelated API stock.
     bool liveConflictScoped=false;
+    // Original API request watermark, even for an empty successful scope.
+    int64_t apiObservedUs=0;
 };
-struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;};
+struct Row {Slot slot;std::string name,rarity,type,chat;int64_t captured=0;std::optional<int64_t> materialCategory;std::string subtype,armorWeight;int64_t apiObservedUs=0;};
+// Only confirmed ordinary definitions establish fixed physical ownership.
+// Missing metadata preserves the independently observed location, but cannot
+// distinguish a normal item from a reusable Armory selection.
+template<class Evidence> inline bool FixedEquipmentDefinition(const Evidence& e){
+    return !e.slot.armoryReference&&(e.rarity=="Ascended"||e.rarity=="Exotic"||
+        e.rarity=="Rare"||e.rarity=="Masterwork"||e.rarity=="Fine"||e.rarity=="Basic"||e.rarity=="Junk");
+}
+// A legendary-selected effect is a configuration identity, not the actual
+// Armory unlock or an ordinary same-name upgrade. Only classify qualified
+// equipment definitions: unknown metadata must not manufacture a zero.
+template<class Evidence> inline bool SelectedLegendaryEffect(const Evidence& row){
+    if(row.slot.scope!="Equipment"||row.rarity!="Legendary")return false;
+    const auto named=[&](std::string_view prefix){
+        return row.name.size()>prefix.size()&&row.name.compare(0,prefix.size(),prefix)==0;
+    };
+    return (row.type=="UpgradeComponent"&&(named("Superior Rune of ")||named("Superior Sigil of ")))||
+        ((row.type=="Relic"||row.type=="UpgradeComponent")&&named("Relic of "));
+}
+template<class Evidence> inline bool DisplayOwnershipUnknown(const Evidence& row,int64_t known){
+    const auto& s=row.slot;
+    // An exact Armory reference remains usage-only when a character/storage
+    // filter excludes its account-wide quantity. Do not change unknown bags.
+    return !SelectedLegendaryEffect(row)&&!(LiveUsageOnly(s)&&s.armoryReference)&&LiveOwnershipUnknown(s,known);
+}
+// Account-keyed semantic ownership, independent of the API source rows.
+struct ArmoryMember {
+    Row row;
+    int64_t memberUs=0,quantityUs=0;
+};
+struct ArmorySnapshot {
+    int64_t latestUs=0,completeUs=0;
+    std::map<uint32_t,ArmoryMember> members;
+    // A complete current membership AND current quantities cover the endpoint.
+    bool CompleteQuantities()const{
+        return completeUs>0&&completeUs==latestUs&&!members.empty()&&
+            std::all_of(members.begin(),members.end(),[&](const auto& r){
+                return r.second.memberUs==latestUs&&r.second.quantityUs==latestUs;
+            });
+    }
+};
 struct BagRow {std::string account,character;BagContainer container;int64_t captured=0;};
 struct ItemPresentation {std::string icon,description;Json details=Json::object();bool complete=false;};
 enum class WalletEvidence {Unknown,Api,LegacyApi,Live};
@@ -37,12 +80,17 @@ struct AccountFact {int64_t observedUs=0;std::optional<int64_t> number;std::opti
 using AccountFacts=std::map<std::string,AccountFact>;
 struct Projection {
     std::vector<WalletRow> wallet;
+    std::map<std::string,int64_t> completeWalletUs; // independently complete ordinary native map
     std::map<std::string,GuildRow> guilds;
     std::map<std::string,std::set<std::string>> guildAccess;
     std::map<uint32_t,ItemFlags> flags;
+    // Derived ownership rows; qualified API equipment references may retain
+    // a zero contribution solely to preserve their observed location.
     std::vector<Row> rows;
     // Independently retained newer Live positions, never included in stock.
     std::vector<LiveItemEvidence> liveItems;
+    std::map<std::string,ArmorySnapshot> liveArmory;
+    std::set<std::string> selectedArmory; // derived view only; never an API receipt
     // Reported null slots (id == 0) and zero-count item observations. Never stock,
     // never indexed for ownership, and never a reason for public metadata demand.
     std::vector<Row> nonStock;
@@ -106,7 +154,7 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
 // fences. Only known, independently qualified public IDs and balances enter
 // this partial merge. False means no new rows; no API attempt/success writes.
 bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t observedUs,
-    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent={});
+    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent={},bool complete=false);
 // Known-empty names and icons are verified metadata, not missing definitions.
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids);
 void StoreCurrencies(const std::string& root,const Json& j,int64_t stamp=Cache::ReferenceSnapshotTime());

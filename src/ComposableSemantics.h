@@ -5,6 +5,8 @@
 // Shared by detailed Compare, recognition and advisory component hints.
 #include "ComposableLoadouts.h"
 #include "BuildCompareCore.h"
+#include "PublicReferenceTypes.h"
+#include <charconv>
 #include <algorithm>
 #include <map>
 #include <string>
@@ -163,6 +165,70 @@ enum class Verdict { Match, Mismatch, Unverified };
 inline Verdict Compare(const Summary& a, const Summary& b) {
     if (!a.known || !b.known) return Verdict::Unverified;
     return a.counts == b.counts ? Verdict::Match : Verdict::Mismatch;
+}
+
+// Legendary-selected superior upgrades have separate item IDs from their
+// ordinary counterparts (e.g. Dragonhunter 91432 and 74978). The verified
+// named effect in the appropriate upgrade namespace is the functional identity.
+// Never substitute this key for an installed item ID, ownership or export.
+inline std::optional<std::string> UpgradeEffectKey(uint32_t id,const ItemInfo* item,const std::string& kind){
+    if(!item||item->id!=id||item->verified_at<=0||item->type!="UpgradeComponent"||
+        !item->details.is_object()||item->rarity.empty()||item->name.empty())return std::nullopt;
+    const auto sub=item->details.find("type");
+    if(sub==item->details.end()||!sub->is_string()||*sub!=kind)return std::nullopt;
+    const auto prefix="Superior "+kind+" of ";
+    if((item->rarity=="Legendary"||item->rarity=="Exotic")&&
+        item->name.rfind(prefix,0)==0&&item->name.size()>prefix.size())
+        return "effect:"+item->name;
+    // An unresolved legendary upgrade is not evidence of a selected effect.
+    if(item->rarity=="Legendary")return std::nullopt;
+    return "id:"+std::to_string(id);
+}
+
+// Only residual IDs need metadata. An exact count match needs no catalogue;
+// a qualified count mismatch within a set is a difference even if names
+// are pending. Keep land sets and each aquatic weapon independent.
+template<class Resolve> Verdict CompareUpgradeEffects(const Summary& a,const Summary& b,Resolve resolve){
+    if(!a.known||!b.known)return Verdict::Unverified;
+    if(a.counts==b.counts)return Verdict::Match;
+    auto left=a.counts,right=b.counts;
+    for(auto& [key,count]:left){
+        auto it=right.find(key);
+        if(it==right.end())continue;
+        const int common=std::min(count,it->second);
+        count-=common;it->second-=common;
+    }
+    using Counts=std::map<std::string,int>;
+    Counts leftSizes,rightSizes,leftEffects,rightEffects;
+    bool unresolved=false;
+    const auto project=[&](const Counts& counts,Counts& sizes,Counts& effects){
+        for(const auto& [key,count]:counts){
+            if(!count)continue;
+            const auto pos=key.rfind("id:");
+            if(pos==std::string::npos){unresolved=true;continue;}
+            const auto scope=key.substr(0,pos);
+            sizes[scope]+=count;
+            uint32_t id=0;
+            const auto first=key.data()+pos+3,last=key.data()+key.size();
+            const auto parsed=std::from_chars(first,last,id);
+            if(parsed.ec!=std::errc{}||parsed.ptr!=last||!id){unresolved=true;continue;}
+            const auto effect=resolve(id);
+            if(!effect){unresolved=true;continue;}
+            effects[scope+*effect]+=count;
+        }
+    };
+    project(left,leftSizes,leftEffects);project(right,rightSizes,rightEffects);
+    if(leftSizes!=rightSizes)return Verdict::Mismatch;
+    if(unresolved)return Verdict::Unverified;
+    return leftEffects==rightEffects?Verdict::Match:Verdict::Mismatch;
+}
+
+// For individual breather and aquatic weapon comparisons use the same
+// multiset logic as the terrestrial aggregates, retaining exact link IDs.
+inline Summary UpgradeIds(const std::vector<uint32_t>& ids,bool complete){
+    Summary summary;summary.known=complete;
+    for(auto id:ids)if(id)Add(summary,"id:"+std::to_string(id));
+    return summary;
 }
 
 // Comparison hints: never discard physical slots or unknown fields.

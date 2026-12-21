@@ -18,6 +18,15 @@ inline std::vector<CurrencyBalance> Qualified(const std::vector<GWL_WalletRow>& 
     }
     return out;
 }
+inline bool Complete(const std::vector<GWL_WalletRow>& rows,const std::vector<CurrencyBalance>& qualified,GWL_Status status){
+    // Qualified validates every explicit row, including Gem. Older complete
+    // receipts may omit Gem; sparse-absence callers retain their legacy boundary.
+    return status==GWL_OK&&rows.size()==qualified.size();
+}
+inline int64_t CompleteStamp(const Projection& projection,const std::string& account){
+    const auto it=projection.completeWalletUs.find(account);
+    return it==projection.completeWalletUs.end()?0:it->second;
+}
 inline bool ApiEvidence(const WalletRow& row){
     return row.observedUs>0&&(row.source==WalletEvidence::Api||row.source==WalletEvidence::LegacyApi);
 }
@@ -39,6 +48,16 @@ inline std::optional<WalletRow> DisplayRow(const WalletRow& row,bool /*liveCurre
     if(!f.value)return {};
     auto result=row;result.value=*f.value;result.source=f.source;result.observedUs=f.observedUs;result.apiFallback.reset();
     return result;
+}
+// One effective balance per recorded currency. Keep zero and independent
+// provenance even when a presentation subsequently hides zero balances.
+inline std::vector<WalletRow> DisplayRows(const std::vector<WalletRow>& rows,bool enabled,
+    const std::set<std::string>& blocked={}){
+    std::vector<WalletRow> selected;selected.reserve(rows.size());
+    for(const auto& row:rows)
+        if(auto value=DisplayRow(row,false,enabled&&!blocked.count(row.account)))
+            selected.push_back(std::move(*value));
+    return selected;
 }
 // Missing Live observations never become zero. Verified API omission retains
 // the established affordability policy; lost or unqualified evidence does not.

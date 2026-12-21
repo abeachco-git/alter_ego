@@ -153,7 +153,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
                 bool* moreClicked = nullptr, const char* statusOverride = nullptr, bool /*legacyTimestampDetails*/ = false,
                 int64_t sampledNow=0,const char* disabledReason=nullptr,ImVec2* moreAnchor=nullptr,
                 void (*contextMenu)()=nullptr,bool moreEnabledWhenRefreshDisabled=false,
-                const char* refreshHint=nullptr,const RefreshStatus::Aggregate* coverage=nullptr,LazyDetail lazy={},LazyRows freshness={},const char* freshnessOverride=nullptr,LazyRows activity={}) {
+                const char* refreshHint=nullptr,const RefreshStatus::Aggregate* coverage=nullptr,LazyDetail lazy={},LazyRows freshness={},const char* freshnessOverride=nullptr,LazyRows activity={},RefreshStatus::FreshnessStyle freshnessStyle=RefreshStatus::FreshnessStyle::Strict) {
     ImGui::PushID(id);
     const ImVec2 start = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
@@ -232,7 +232,7 @@ inline bool Row(const char* id, std::time_t stamp, const char* source,
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::SetCursorScreenPos(ImVec2(stampX,ImGui::GetCursorScreenPos().y));
     UI::AlignTextToActionHeight(buttonH);
-    const bool freshnessWarning=coverage?coverage->count&&(coverage->missing||coverage->current<coverage->count):
+    const bool freshnessWarning=coverage?RefreshStatus::FreshnessTone(*coverage,freshnessStyle)==RefreshStatus::Tone::Warning:
         stampLabel=="Incomplete data"||stampLabel=="Refresh due"||stampLabel=="Not retrieved";
     ImGui::TextColored(freshnessWarning?UI::WarningText:UI::ReadableMetadataColor(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),UI::WindowTransparencyPercent),"%s", stampLabel.c_str());
     if(ImGui::IsItemHovered()){
@@ -261,10 +261,10 @@ inline bool Row(const char* id,const RefreshStatus::Aggregate& coverage,const ch
                 bool* moreClicked=nullptr,const char* statusOverride=nullptr,bool timestampDetails=false,
                 int64_t sampledNow=0,const char* disabledReason=nullptr,ImVec2* moreAnchor=nullptr,
                 void (*contextMenu)()=nullptr,bool moreEnabledWhenRefreshDisabled=false,
-                const char* refreshHint=nullptr,LazyDetail lazy={},LazyRows freshness={},LazyRows activity={}){
+                const char* refreshHint=nullptr,LazyDetail lazy={},LazyRows freshness={},LazyRows activity={},const char* freshnessOverride=nullptr,RefreshStatus::FreshnessStyle freshnessStyle=RefreshStatus::FreshnessStyle::Strict){
     return Row(id,static_cast<std::time_t>(coverage.Timestamp()),source,state,detail,disabled,moreClicked,
         statusOverride,timestampDetails,sampledNow,disabledReason,moreAnchor,contextMenu,
-        moreEnabledWhenRefreshDisabled,refreshHint,&coverage,lazy,freshness,nullptr,activity);
+        moreEnabledWhenRefreshDisabled,refreshHint,&coverage,lazy,freshness,freshnessOverride,activity,freshnessStyle);
 }
 
 } // namespace AlterEgo::RefreshUI

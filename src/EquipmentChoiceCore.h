@@ -183,16 +183,23 @@ template<class Item> bool ExactItemDefinitionMatchesSlot(const std::string& slot
     };
     return ExactItemMatchesSlot(slot,weapon,profession,info.type,field("type"),field("weight_class"));
 }
+// A weapon's functional type is independent of its physical item ID and
+// rarity, including ordinary stat-selectable weapons. Never infer it from
+// a skin, name, or the requested slot.
+template<class Item> std::string VerifiedWeaponType(uint32_t id,const Item& definition){
+    if(!id||definition.id!=id||definition.verified_at<=0||
+        definition.type!="Weapon"||!definition.details.is_object())return {};
+    const auto type=definition.details.find("type");
+    if(type==definition.details.end()||!type->is_string())return {};
+    return CanonicalWeaponType(type->template get<std::string>());
+}
 // An absent opposite hand is inapplicable only for a qualified physical
 // two-handed main-hand definition. Unknown metadata is not zero capacity.
 template<class Item> bool VerifiedTwoHandedMainForOffhand(const std::string& offhand,
     uint32_t mainId,const Item& definition){
     const char* main=offhand=="WeaponA2"?"WeaponA1":offhand=="WeaponB2"?"WeaponB1":nullptr;
-    if(!main||!mainId||definition.id!=mainId||definition.verified_at<=0||
-        definition.type!="Weapon"||!definition.details.is_object())return false;
-    const auto type=definition.details.find("type");
-    if(type==definition.details.end()||!type->is_string())return false;
-    const auto canonical=CanonicalWeaponType(type->template get<std::string>());
+    if(!main)return false;
+    const auto canonical=VerifiedWeaponType(mainId,definition);
     for(const auto& physical:PhysicalWeaponTypes)
         if(canonical==physical.name)
             return physical.twoHanded&&WeaponTypeEligible(main,canonical,

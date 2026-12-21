@@ -1913,5 +1913,26 @@ int case_section_refresh(int, char**) {
     assert(!ClearsDone(entries));
     entries[1].done = true;
     assert(ClearsDone(entries));
+    {
+        namespace R=AlterEgo::RefreshStatus;
+        using AlterEgo::RefreshEngine::WaitReason;
+        const int64_t now=1000;
+        auto current=R::TimedScope(900,0,now,600,true);
+        auto observed=R::DeferAutomaticForLive(current,true);
+        assert(observed.fresh&&observed.success==900&&observed.phase==R::Phase::Idle);
+        R::Aggregate fresh;fresh.Add(observed,now);assert(R::RetainedFreshnessLabel(fresh)=="Up to date");
+        auto due=R::TimedScope(100,0,now,600,true);
+        assert(due.eligibility.due);
+        const auto waiting=R::DeferAutomaticForLive(due,true);
+        assert(!waiting.fresh&&!waiting.eligibility.due&&waiting.success==100&&waiting.phase==R::Phase::Working);
+        assert(R::DeferAutomaticForLive(due,false).eligibility.due);
+        R::Aggregate cached;cached.Add(waiting,now);assert(R::RetainedFreshnessLabel(cached)=="Cached data");
+        due.eligibility={WaitReason::LogoutGrace,1100,false};
+        auto grace=R::DeferAutomaticForLive(due,true);
+        assert(grace.eligibility.at==1100&&grace.eligibility.reason==WaitReason::LogoutGrace&&grace.phase==R::Phase::Idle);
+        due.eligibility={WaitReason::Retry,1100,false};due.failed=true;due.error="HTTP 429";
+        auto retry=R::DeferAutomaticForLive(due,true);
+        assert(retry.failed&&retry.error==due.error&&retry.eligibility.at==1100&&retry.eligibility.reason==WaitReason::Retry);
+    }
     return 0;
 }

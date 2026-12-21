@@ -93,6 +93,13 @@ inline bool capabilities(const GWL_ApiV1_8& a,uint64_t expected) noexcept {
     common.vault.extended.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_ACHIEVEMENTS;
     return capabilities(common,expected&~GWL_CAP_ACHIEVEMENTS);
 }
+inline bool capabilities(const GWL_ApiV1_9& a,uint64_t expected) noexcept {
+    const auto bits=a.achievements.instances.vault.extended.location.appearance.scoped.observation.base.info.capabilities;
+    if(bits!=expected||bool(bits&GWL_CAP_LEGENDARY_ARMORY)!=(a.read_armory!=nullptr))return false;
+    auto common=a.achievements;
+    common.instances.vault.extended.location.appearance.scoped.observation.base.info.capabilities=bits&~GWL_CAP_LEGENDARY_ARMORY;
+    return capabilities(common,expected&~GWL_CAP_LEGENDARY_ARMORY);
+}
 inline bool configuration_scope(GWL_ConfigurationScope scope) noexcept {
     return scope==GWL_CONFIGURATION_ACTIVE||scope==GWL_CONFIGURATION_ALL;
 }
@@ -130,6 +137,18 @@ inline bool value(const GWL_U32& v) noexcept {
 }
 inline bool value(const GWL_U64& v) noexcept {
     return v.reserved==0&&(v.state==GWL_VALUE_KNOWN||(v.state==GWL_VALUE_UNKNOWN&&v.value==0));
+}
+inline bool row(const GWL_ArmoryRow& r) noexcept {
+    return r.item_id&&!r.reserved&&value(r.unlocked);
+}
+inline bool armory_rows(GWL_Status status,const GWL_ArmoryRow* rows,uint32_t count) noexcept {
+    if((status!=GWL_OK&&status!=GWL_PARTIAL)||!rows||!count||count>GWL_MAX_ARMORY_ROWS)return false;
+    uint32_t previous=0;
+    for(uint32_t i=0;i<count;++i){
+        if(!row(rows[i])||rows[i].item_id<=previous)return false;
+        previous=rows[i].item_id;
+    }
+    return true;
 }
 inline bool flag(const GWL_U32& v) noexcept {return value(v)&&v.value<=1;}
 inline bool slot(uint32_t v) noexcept {return v<=GWL_SLOT_OCCUPIED;}
@@ -264,11 +283,15 @@ inline bool row(const GWL_ItemRow& r) noexcept {
         return no_value(r.item_id)&&no_value(r.quantity)&&no_value(r.bag_capacity);
     return optional_id(r.item_id)&&value(r.quantity)&&value(r.bag_capacity)&&
         (r.item_id.state!=GWL_VALUE_KNOWN||r.item_id.value!=0)&&
-        (r.quantity.state!=GWL_VALUE_KNOWN||r.quantity.value!=0)&&
+        (r.kind==GWL_ITEM_POSITION||r.quantity.state!=GWL_VALUE_KNOWN||r.quantity.value!=0)&&
         (r.kind==GWL_BAG_POSITION||no_value(r.bag_capacity));
 }
 inline bool row(const GWL_MaterialRow& r) noexcept {return r.item_id&&!r.reserved&&value(r.quantity);}
 inline bool row(const GWL_CollectionRow& r) noexcept {return r.collection_id&&optional_id(r.item_id)&&flag(r.owned);}
+// Legacy complete-wallet receipts excluded Gem. Only use this for implicit
+// sparse absence from receipts that may predate Gem support, never to reject
+// an explicit observed currency row (new providers emit Gem even at zero).
+inline constexpr bool regular_wallet_currency(uint32_t id) noexcept {return id!=0&&id!=4;}
 inline bool row(const GWL_WalletRow& r) noexcept {return r.currency_id&&!r.reserved&&value(r.balance);}
 inline bool row(const GWL_VaultRow& r) noexcept {
     return r.group>=GWL_VAULT_DAILY&&r.group<=GWL_VAULT_SPECIAL&&r.objective_id&&

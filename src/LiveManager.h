@@ -156,6 +156,9 @@ public:
     template<class Current> Observation<GWL_ItemRow> ReadBank(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return module_.ReadBank(issued,capacity,std::forward<Current>(current));
     }
+    template<class Current> Observation<GWL_ArmoryRow> ReadArmory(const GWL_Request& issued,uint32_t capacity,Current&& current){
+        return module_.ReadArmory(issued,capacity,std::forward<Current>(current));
+    }
     template<class Current> Observation<GWL_MaterialRow> ReadMaterials(const GWL_Request& issued,uint32_t capacity,Current&& current){
         return module_.ReadMaterials(issued,capacity,std::forward<Current>(current));
     }

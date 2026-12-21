@@ -362,13 +362,11 @@ static AlterEgo::RefreshStatus::Scope InspectVaultSectionLocked(uint8_t i,int64_
             now,AlterEgo::NativeAccounts::SelectionRevision().credentials))
             return AlterEgo::RefreshStatus::Observed(*observed,false,scope.automatic);
     }
-    if(!manual&&scope.eligibility.due&&AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault)&&
-       (LH::InitializingFor(g_VaultCacheAccount)||(g_LiveVaultPending&&g_VaultPendingAccount==g_VaultCacheAccount&&
-        g_LiveVaultDemand.Current(g_VaultPendingDemand)))){
-        scope.eligibility={};scope.phase=AlterEgo::RefreshStatus::Phase::Working;
-    }
     if(g_VaultApiAccess.Denied(i))scope.access=AlterEgo::RefreshStatus::Access::Denied;
-    return scope;
+    const bool pending=!manual&&AlterEgo::AutoRefreshPolicy::LiveIncluded(AlterEgo::AutoRefreshPolicy::Dataset::Vault)&&
+       (LH::InitializingFor(g_VaultCacheAccount)||(g_LiveVaultPending&&g_VaultPendingAccount==g_VaultCacheAccount&&
+        g_LiveVaultDemand.Current(g_VaultPendingDemand)));
+    return AlterEgo::RefreshStatus::DeferAutomaticForLive(std::move(scope),pending);
 }
 // Called only with g_ClearsMutex. Current epoch and API snapshot identity
 // fence a display-only receipt across resets, account switches and refresh.
@@ -690,9 +688,6 @@ static AlterEgo::RefreshStatus::Scope InspectClearSectionLocked(size_t i,int64_t
         const auto stamp=LC::CoverageStamp(cat,i,now);
         return AlterEgo::RefreshStatus::Observed(*stamp/1000000,false,out.automatic);
     }
-    if(ClearLivePendingLocked(i)&&out.eligibility.due){
-        out.eligibility={};out.phase=AlterEgo::RefreshStatus::Phase::Working;return out;
-    }
     // Ordinary progress uses the existing shared broker's eligibility. Local
     // rollover/definition retries stay independently owned; do not bypass them.
     if(inspectShared&&!missing&&!out.periodComplete&&(!includeDefinitionRetry||defs.at==0)&&progress.at==0&&now>=readyAt){
@@ -700,7 +695,7 @@ static AlterEgo::RefreshStatus::Scope InspectClearSectionLocked(size_t i,int64_t
             g_ClearsCacheAccount,out.success,F::ObjectiveSeconds(),readyAt,now);
         out.eligibility=shared.value_or(F::Eligibility{F::WaitReason::Current,0,false});
     }
-    return out;
+    return AlterEgo::RefreshStatus::DeferAutomaticForLive(std::move(out),ClearLivePendingLocked(i));
 }
 static bool ClearsProgressDueLocked(int64_t now,long long tick){
     for(size_t i=0;i<4;++i){

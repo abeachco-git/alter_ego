@@ -1040,6 +1040,92 @@ int case_build_compare_core(int, char**) {
         optional={};optional.weapon_type="Spear";
         assert(AlterEgo::GearEdit::HasComparisonGearRequirement(optional));
     }
+    // Installed legendary upgrade variants are selected effects, not exact
+    // ordinary item IDs. Keep the raw multiset (and link identities) intact.
+    {
+        using namespace AlterEgo;
+        using namespace Composable::Semantics;
+        std::map<uint32_t,ItemInfo> items;
+        const auto add=[&](uint32_t id,const char* name,const char* kind,const char* rarity){
+            ItemInfo item;item.id=id;item.name=name;item.type="UpgradeComponent";
+            item.rarity=rarity;item.details={{"type",kind}};item.verified_at=1;
+            items.emplace(id,std::move(item));
+        };
+        add(74978,"Superior Rune of the Dragonhunter","Rune","Exotic");
+        add(91432,"Superior Rune of the Dragonhunter","Rune","Legendary");
+        add(91595,"Superior Rune of the Scholar","Rune","Legendary");
+        add(24618,"Superior Sigil of Accuracy","Sigil","Exotic");
+        add(91607,"Superior Sigil of Accuracy","Sigil","Legendary");
+        add(24615,"Superior Sigil of Force","Sigil","Exotic");
+        add(100,"Legendary Rune","Rune","Legendary");
+        add(101,"Major Rune of the Dragonhunter","Rune","Rare");
+        const auto compare=[&](const Summary& a,const Summary& b,const std::string& kind){
+            return CompareUpgradeEffects(a,b,[&](uint32_t id){
+                const auto it=items.find(id);
+                return UpgradeEffectKey(id,it==items.end()?nullptr:&it->second,kind);
+            });
+        };
+        nlohmann::json required={{"gear",nlohmann::json::object()}};
+        for(const char* slot:CaptureSource::LandArmorSlots)required["gear"][slot]["rune_id"]=74978u;
+        auto observed=required;observed["gear"]["Coat"]["rune_id"]=91432u;
+        const auto a=Runes(required),b=Runes(observed);
+        assert(a.counts.at("id:74978")==6&&b.counts.at("id:74978")==5&&b.counts.at("id:91432")==1);
+        assert(Compare(a,b)==Verdict::Mismatch&&compare(a,b,"Rune")==Verdict::Match);
+        assert(compare(b,a,"Rune")==Verdict::Match);
+        observed["gear"]["Coat"]["rune_id"]=91595u;
+        assert(compare(a,Runes(observed),"Rune")==Verdict::Mismatch);
+        observed["gear"]["Coat"]["rune_id"]=100u;
+        assert(compare(a,Runes(observed),"Rune")==Verdict::Unverified);
+        observed["gear"]["Coat"]["rune_id"]=101u;
+        assert(compare(a,Runes(observed),"Rune")==Verdict::Mismatch);
+        observed["gear"]["Coat"]["rune_id"]=999u;
+        assert(compare(a,Runes(observed),"Rune")==Verdict::Unverified);
+        observed["gear"].erase("Coat");
+        assert(compare(a,Runes(observed),"Rune")==Verdict::Unverified);
+        assert(compare(a,Runes(observed,{"Coat"}),"Rune")==Verdict::Mismatch);
+        auto water=required;water["gear"]["Helm"]["rune_id"]=91432u;
+        assert(compare(a,Runes(water),"Rune")==Verdict::Match);
+        assert(compare(UpgradeIds({74978},true),UpgradeIds({91432},true),"Rune")==Verdict::Match);
+        assert(compare(UpgradeIds({74978},true),UpgradeIds({91432},false),"Rune")==Verdict::Unverified);
+        nlohmann::json sigils={{"gear",{{"WeaponA1",{{"sigil_id",24618u},{"sigil2_id",24615u}}},
+            {"WeaponB1",{{"sigil_id",24615u}}}}}};
+        auto alternate=sigils;
+        alternate["gear"]["WeaponA1"]={{"sigil_id",24615u}};
+        alternate["gear"]["WeaponA2"]={{"sigil_id",91607u}};
+        assert(compare(Sigils(sigils),Sigils(alternate),"Sigil")==Verdict::Match);
+        alternate["gear"]["WeaponA2"]["sigil_id"]=24615u;
+        alternate["gear"]["WeaponB1"]["sigil_id"]=91607u;
+        assert(compare(Sigils(sigils),Sigils(alternate),"Sigil")==Verdict::Mismatch);
+        assert(compare(UpgradeIds({24618,24615},true),UpgradeIds({24615,91607},true),"Sigil")==Verdict::Match);
+        assert(compare(UpgradeIds({24618,24615},true),UpgradeIds({91607,91607},true),"Sigil")==Verdict::Mismatch);
+        assert(compare(UpgradeIds({24618},true),UpgradeIds({},true),"Sigil")==Verdict::Mismatch);
+        assert(compare(UpgradeIds({24618},true),UpgradeIds({91607},false),"Sigil")==Verdict::Unverified);
+        assert(compare(UpgradeIds({24618},true),UpgradeIds({91432},true),"Sigil")==Verdict::Unverified);
+        items[91607].verified_at=0;
+        assert(compare(UpgradeIds({24618},true),UpgradeIds({91607},true),"Sigil")==Verdict::Unverified);
+        assert(compare(UpgradeIds({999},true),UpgradeIds({999},true),"Sigil")==Verdict::Match);
+    }
+    // Weapon type and selected stat are functional requirements, not a
+    // rarity or physical ID comparison. Two selectable definitions can
+    // share a type while retaining distinct exact IDs.
+    {
+        AlterEgo::ItemInfo ordinary,legendary;
+        ordinary.id=1;ordinary.verified_at=1;ordinary.type="Weapon";ordinary.rarity="Exotic";
+        ordinary.details={{"type","Sword"},{"stat_choices",{1050u,1070u}}};
+        legendary=ordinary;legendary.id=2;legendary.rarity="Legendary";
+        using AlterEgo::EquipmentChoice::VerifiedWeaponType;
+        assert(VerifiedWeaponType(1,ordinary)==VerifiedWeaponType(2,legendary));
+        assert(ordinary.id!=legendary.id);
+        assert(CompareStatDefinitions(1050,1070,"Assassin's","Assassin's",assassinStats,assassinReordered)==StatEquivalence::Matches);
+        assert(CompareStatDefinitions(1050,1070,"Assassin's","Berserker's",assassinStats,assassinStats)==StatEquivalence::Different);
+        legendary.details["type"]="Axe";
+        assert(VerifiedWeaponType(1,ordinary)!=VerifiedWeaponType(2,legendary));
+        legendary.details["type"]="Trident";
+        assert(VerifiedWeaponType(2,legendary)=="Trident");
+        legendary.verified_at=0;
+        assert(VerifiedWeaponType(2,legendary).empty());
+        assert(VerifiedWeaponType(2,ordinary).empty());
+    }
     // Functional relic comparison does not infer a selected legendary
     // effect from the physical ID or an apparently matching display name.
     {

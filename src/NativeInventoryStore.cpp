@@ -2,6 +2,8 @@
 #include "PublicCatalogCache.h"
 #include "LiveStorageStore.h"
 #include "LiveMaterialsStore.h"
+#include "LiveArmoryStore.h"
+#include "LiveWalletPolicy.h"
 
 namespace AlterEgo::NativeInventory {
 bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admission){
@@ -11,9 +13,22 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
     using Socket=std::tuple<std::string,std::string,std::string,bool,uint32_t>;
     auto& rows=inventory.rows;
     std::map<Pool,size_t> pools;
-    std::map<Parent,Slot*> parents;
-    std::map<Socket,std::vector<const Slot*>> uses;
+    std::map<Parent,Row*> parents;
+    std::map<Socket,std::vector<const LiveItemEvidence*>> uses;
     std::map<Pool,std::map<uint32_t,int64_t>> perTab;
+    // Compare installed counts against their own physical API observation,
+    // not the Tabs API stamp or current render time. An empty API scope also
+    // carries a request watermark; omitted socket fields never restamp it.
+    std::map<Pool,int64_t> componentApi;
+    std::map<BagOwner,int64_t> scopeApi;
+    for(const auto& state:inventory.states)
+        if(state.scope=="Equipment")scopeApi[{state.account,state.character}]=state.apiObservedUs;
+    const auto preferred=[&](const LiveItemEvidence& e,uint32_t component){
+        const auto& s=e.slot;
+        const auto it=componentApi.find({s.account,s.character,component});
+        const auto stamp=it!=componentApi.end()?it->second:scopeApi[{s.account,s.character}];
+        return RefreshEngine::PreferInGame(e.observedUs,stamp);
+    };
     for(const auto& e:inventory.liveItems){
         const auto& s=e.slot;
         if(!s.equipmentReference||!s.id||!selection.Selected(e))continue;
@@ -21,7 +36,7 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         if(sep==std::string::npos)continue;
         ++perTab[{s.account,s.character,s.id}][s.equipmentTemplate];
         if(s.equipmentTemplateActive)uses[{s.account,s.character,s.position.substr(0,sep),
-            s.position.find("/Installed infusion ")!=std::string::npos,s.id}].push_back(&s);
+            s.position.find("/Installed infusion ")!=std::string::npos,s.id}].push_back(&e);
     }
     const auto relevant=[&](const Slot& s){
         return s.scope=="Equipment"&&admission.equipmentReferences.count({s.account,s.character});
@@ -30,12 +45,14 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         auto& s=rows[i].slot;
         if(!relevant(s))continue;
         if(InstalledObservation(s)){
+            auto& stamp=componentApi[{s.account,s.character,s.id}];
+            stamp=std::max(stamp,rows[i].apiObservedUs);
             if(s.position=="@installed/equipment/"+std::to_string(s.id))pools[{s.account,s.character,s.id}]=i;
             continue;
         }
         const auto slash=s.position.find('/');
         if(slash==std::string::npos||!PositionIndex(std::string_view(s.position).substr(0,slash)))continue;
-        auto [it,unique]=parents.emplace(Parent{s.account,s.character,s.position.substr(slash+1)},&s);
+        auto [it,unique]=parents.emplace(Parent{s.account,s.character,s.position.substr(slash+1)},&rows[i]);
         if(!unique)it->second=nullptr;
     }
     std::vector<Row> paired;
@@ -49,14 +66,16 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         const auto physical=parents.find({s.account,s.character,slot});
         if(physical!=parents.end()){
             if(!physical->second)return;
-            if(!current)current=selection.Position(*physical->second);
+            if(!current)current=selection.Position(physical->second->slot);
         }
-        if(!current||!current->slot.equipmentTemplateActive)return;
+        if(!current||!current->slot.equipmentTemplateActive||!preferred(*current,s.id))return;
         const auto& live=current->slot;
         if(live.id==parent){
             auto& available=uses[{s.account,s.character,"@equipped/"+slot,infusion,s.id}];
             if(!available.empty()){
-                const auto& use=*available.back();available.pop_back();
+                const auto& evidence=*available.back();available.pop_back();
+                if(!preferred(evidence,s.id))return;
+                const auto& use=evidence.slot;
                 auto part=source;
                 part.slot.count=1;
                 part.slot.position=std::string(InstalledPrefix)+use.position.substr(use.position.find('/')+1);
@@ -74,8 +93,9 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
         const auto& s=row.slot;
         if(relevant(s)&&InstalledObservation(s))original[{s.account,s.character,s.id}]+=s.count;
     }
-    for(const auto& [key,parent]:parents){
-        if(!parent||parent->count!=1)continue;
+    for(const auto& [key,parentRow]:parents){
+        if(!parentRow||parentRow->slot.count!=1)continue;
+        auto* parent=&parentRow->slot;
         for(int kind=0;kind<2;++kind){
             auto& ids=kind?parent->infusions:parent->upgrades;
             for(auto id:ids){
@@ -87,7 +107,8 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
             // parent's sockets into a displaced API item.
             if(parent->priorEquipmentLocation){ids.clear();continue;}
             const auto* observed=selection.Position(*parent);
-            if(!observed||observed->slot.id!=parent->id)continue;
+            if(!observed||observed->slot.id!=parent->id||
+               !RefreshEngine::PreferInGame(observed->observedUs,parentRow->apiObservedUs))continue;
             const auto& live=kind?observed->slot.infusions:observed->slot.upgrades;
             if(kind?observed->infusionsComplete:observed->upgradesComplete)ids=live;
             else{
@@ -132,18 +153,14 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
     };
     std::map<std::pair<Pool,uint32_t>,Evidence> ordinary;
     std::set<Pool> fixedParents;
-    const auto fixed=[](const LiveItemEvidence& e){
-        return !e.slot.armoryReference&&(e.rarity=="Ascended"||e.rarity=="Exotic"||
-            e.rarity=="Rare"||e.rarity=="Masterwork"||e.rarity=="Fine"||e.rarity=="Basic"||e.rarity=="Junk");
-    };
     for(const auto& e:inventory.liveItems){
         const auto& s=e.slot;
-        if(s.equipmentReference&&s.id&&selection.Selected(e)&&fixed(e)&&s.position.find("/Installed ")==std::string::npos)
+        if(s.equipmentReference&&s.id&&selection.Selected(e)&&FixedEquipmentDefinition(e)&&s.position.find("/Installed ")==std::string::npos)
             fixedParents.emplace(s.account,s.character,s.id);
     }
     for(const auto& e:inventory.liveItems){
         const auto& s=e.slot;
-        if(!s.equipmentReference||!selection.Selected(e)||!fixed(e))continue;
+        if(!s.equipmentReference||!selection.Selected(e)||!FixedEquipmentDefinition(e)||!preferred(e,s.id))continue;
         const auto it=inventory.socketParents.find({s.account,s.character,s.position,s.id});
         if(it==inventory.socketParents.end())continue;
         const auto& parent=it->second;
@@ -178,25 +195,46 @@ bool ReconcileInstalledPools(Projection& inventory,const LiveItemAdmission& admi
     };
     for(const auto& entry:ordinary){
         const auto& proof=entry.second;
+        const auto physicalKey=[&](const LiveItemEvidence& e){
+            const auto& s=e.slot;
+            const auto& parent=inventory.socketParents.at({s.account,s.character,s.position,s.id});
+            return Physical{parent.group,parent.kind,parent.index};
+        };
+        const auto tabMinimum=[&](const auto& tab){
+            std::set<Physical> known;size_t unknown=0;
+            for(const auto* e:tab){
+                const auto key=physicalKey(*e);
+                if(std::get<0>(key))known.insert(key);
+                else ++unknown;
+            }
+            return known.size()+unknown;
+        };
         const std::vector<const LiveItemEvidence*>* strongest=nullptr;
-        for(const auto& tab:proof.tabs)
-            if(!strongest||tab.second.size()>strongest->size()||
-               (tab.second.size()==strongest->size()&&tab.second.front()->slot.equipmentTemplateActive))
-                strongest=&tab.second;
-        // When group evidence is partial, prefer active occurrences already
-        // paired to physical rows. Never stack the two lower bounds.
-        const auto target=std::max(proof.grouped.size(),strongest->size());
-        size_t credited=0;
-        for(const auto& tab:proof.tabs)for(const auto* e:tab.second)
-            if(e->slot.equipmentTemplateActive){contribute(*e);++credited;}
-        for(const auto& group:proof.grouped)if(credited<target&&!group.second->slot.equipmentTemplateActive){
-            contribute(*group.second);++credited;
+        size_t greatest=0;
+        for(const auto& tab:proof.tabs){
+            const auto minimum=tabMinimum(tab.second);
+            if(!strongest||minimum>greatest||
+               (minimum==greatest&&tab.second.front()->slot.equipmentTemplateActive)){
+                strongest=&tab.second;greatest=minimum;
+            }
         }
-        for(const auto* e:*strongest)if(credited<target&&!e->slot.equipmentTemplateActive){
-            const auto& s=e->slot;
-            if(!inventory.socketParents.at({s.account,s.character,s.position,s.id}).group){
+        // Known groups are unique within a receipt, even when a template
+        // references one physical socket twice. Unknown group positions
+        // supply only the existing simultaneous-template lower bound.
+        const auto target=std::max(proof.grouped.size(),greatest);
+        size_t credited=0;
+        std::set<Physical> creditedGroups;
+        for(const auto& tab:proof.tabs)for(const auto* e:tab.second)
+            if(e->slot.equipmentTemplateActive){
+                const auto key=physicalKey(*e);
+                if(std::get<0>(key)&&!creditedGroups.insert(key).second)continue;
                 contribute(*e);++credited;
             }
+        for(const auto& group:proof.grouped)if(credited<target&&creditedGroups.insert(group.first).second){
+            contribute(*group.second);++credited;
+        }
+        for(const auto* e:*strongest)if(credited<target&&!e->slot.equipmentTemplateActive&&!std::get<0>(physicalKey(*e))){
+            contribute(*e);++credited;
         }
     }
     if(paired.empty()&&displaced.empty())return false;
@@ -424,10 +462,25 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
             auto fallback=db.Prepare("UPDATE native_wallet_api_fallback SET value=? WHERE account=? AND currency_id=?");
             auto put=db.Prepare("INSERT INTO native_wallet VALUES(?,?,?) ON CONFLICT(account,currency_id) DO NOTHING");
             auto provenance=db.Prepare("INSERT INTO native_wallet_provenance VALUES(?,?,?,?) ON CONFLICT(account,currency_id) DO NOTHING");
+            auto coverage=db.Prepare("SELECT observed_us FROM native_wallet_live_coverage WHERE account=? AND complete=1");
+            coverage.Bind(1,state.account);
+            const auto completeUs=coverage.Step()?coverage.Integer(0):0;
+            auto absentProvenance=db.Prepare("UPDATE native_wallet_provenance SET source='live',observed_us=? WHERE account=? AND currency_id=? AND source<>'live'");
+            auto retainAbsent=db.Prepare("INSERT INTO native_wallet_api_fallback VALUES(?,?,?,?,?) ON CONFLICT(account,currency_id) DO UPDATE SET value=excluded.value,source=excluded.source,observed_us=excluded.observed_us");
+            auto zeroAbsent=db.Prepare("UPDATE native_wallet SET value=0 WHERE account=? AND currency_id=? AND EXISTS(SELECT 1 FROM native_wallet_provenance p WHERE p.account=native_wallet.account AND p.currency_id=native_wallet.currency_id AND p.source='live' AND p.observed_us=?)");
             for(const auto& r:*rows){
                 put.Bind(1,state.account);put.Bind(2,r.id);put.Bind(3,r.value);put.Execute();put.Reset();
                 provenance.Bind(1,state.account);provenance.Bind(2,r.id);provenance.Bind(3,std::string(exact?"api":"api-legacy"));provenance.Bind(4,observedUs);provenance.Execute();provenance.Reset();
                 fallback.Bind(1,r.value);fallback.Bind(2,state.account);fallback.Bind(3,r.id);fallback.Execute();fallback.Reset();
+                // A new API-only key was absent from the complete native map.
+                // Retain the API observation independently, including its time.
+                if(completeUs>0&&gwl_contract::regular_wallet_currency(r.id)){
+                    absentProvenance.Bind(1,completeUs);absentProvenance.Bind(2,state.account);absentProvenance.Bind(3,r.id);absentProvenance.Execute();absentProvenance.Reset();
+                    if(db.Scalar("SELECT changes()")>0){
+                        retainAbsent.Bind(1,state.account);retainAbsent.Bind(2,r.id);retainAbsent.Bind(3,r.value);retainAbsent.Bind(4,std::string(exact?"api":"api-legacy"));retainAbsent.Bind(5,observedUs);retainAbsent.Execute();retainAbsent.Reset();
+                        zeroAbsent.Bind(1,state.account);zeroAbsent.Bind(2,r.id);zeroAbsent.Bind(3,completeUs);zeroAbsent.Execute();zeroAbsent.Reset();
+                    }
+                }
             }
             auto stamp=db.Prepare("INSERT INTO native_wallet_api_observations(account,observed_us) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET observed_us=excluded.observed_us");
             stamp.Bind(1,state.account);stamp.Bind(2,observedUs);stamp.Execute();
@@ -435,14 +488,28 @@ void RecordWallet(const std::string& root,const ScopeState& state,const std::vec
     });
 }
 bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t observedUs,
-    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent){
+    const std::vector<CurrencyBalance>& qualified,const std::function<bool()>& stillCurrent,bool complete){
     if(account.empty()||observedUs<=0)throw std::runtime_error("Invalid Live wallet observation");
     ValidateWalletRows(qualified);
-    if(qualified.empty())return false;
+    if(qualified.empty()&&!complete)return false;
     std::lock_guard<std::mutex> lock(Cache::AccountCacheMutex());auto path=Storage::Paths(root).AccountCache();std::filesystem::create_directories(path.parent_path());
     return Cache::WithAccountCache(path,Database::Connection::OpenMode::Create,[&](Database::Connection& db){
         Database::Transaction tx(db);
         const auto apiStamp=WalletApiStamp(db,account);
+        auto coverage=db.Prepare("SELECT observed_us FROM native_wallet_live_coverage WHERE account=?");
+        coverage.Bind(1,account);
+        if(coverage.Step()&&coverage.Integer(0)>=observedUs)return false;
+        auto values=qualified;
+        if(complete){
+            std::set<uint32_t> ids;
+            for(const auto& row:qualified)ids.insert(row.id);
+            auto known=db.Prepare("SELECT currency_id FROM native_wallet WHERE account=?");
+            known.Bind(1,account);
+            while(known.Step()){
+                const auto id=static_cast<uint32_t>(known.Integer(0));
+                if(gwl_contract::regular_wallet_currency(id)&&ids.insert(id).second)values.push_back({id,0});
+            }
+        }
         auto prior=db.Prepare("SELECT CASE WHEN p.source='live' THEN p.observed_us ELSE 0 END FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) WHERE w.account=? AND w.currency_id=?");
         auto retain=db.Prepare("INSERT INTO native_wallet_api_fallback SELECT w.account,w.currency_id,w.value,p.source,p.observed_us "
             "FROM native_wallet w JOIN native_wallet_provenance p USING(account,currency_id) "
@@ -452,7 +519,7 @@ bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t
         auto put=db.Prepare("INSERT INTO native_wallet VALUES(?,?,?) ON CONFLICT(account,currency_id) DO UPDATE SET value=excluded.value");
         auto provenance=db.Prepare("INSERT INTO native_wallet_provenance VALUES(?,?,'live',?) ON CONFLICT(account,currency_id) DO UPDATE SET source='live',observed_us=excluded.observed_us");
         bool changed=false;
-        for(const auto& r:qualified){
+        for(const auto& r:values){
             prior.Bind(1,account);prior.Bind(2,r.id);const bool existed=prior.Step();
             const bool stale=existed&&prior.Integer(0)>=observedUs;prior.Reset();
             if(stale)continue;
@@ -467,7 +534,9 @@ bool RecordLiveWallet(const std::string& root,const std::string& account,int64_t
             changed=true;
         }
         if(stillCurrent&&!stillCurrent())return false;
-        tx.Commit();return changed;
+        auto mark=db.Prepare("INSERT INTO native_wallet_live_coverage VALUES(?,?,?) ON CONFLICT(account) DO UPDATE SET observed_us=excluded.observed_us,complete=excluded.complete");
+        mark.Bind(1,account);mark.Bind(2,observedUs);mark.Bind(3,complete?1:0);mark.Execute();
+        tx.Commit();return changed||complete;
     });
 }
 bool MissingCurrencyDefinitions(const std::string& root,const std::set<uint32_t>& ids) {
@@ -570,10 +639,11 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         if(row.observedUs>latest.first)latest={row.observedUs,row.apiUs};
     }
     Cache::LiveMaterialsStore::AppendItemEvidence(db,out.liveItems);
+    Cache::LiveArmoryStore::Read(db,out.liveArmory);
     std::sort(out.liveItems.begin(),out.liveItems.end(),[](const auto& a,const auto& b){
         return a.slot.id!=b.slot.id?a.slot.id<b.slot.id:LocationLess(a.slot,b.slot);
     });
-    auto q=db.Prepare("SELECT account,scope,character,status,attempted,success FROM native_inventory_scopes ORDER BY account,scope,character");
+    auto q=db.Prepare("SELECT account,scope,character,status,attempted,success,t.observed_us FROM native_inventory_scopes LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) ORDER BY account,scope,character");
     while(q.Step()){
         auto status=q.Text(3);
         // The superseded material validator rejected valid API shapes before
@@ -585,14 +655,16 @@ Projection ReadPrivateProjection(Database::Connection& db) {
             status="Ready";
         out.states.push_back({q.Text(0),q.Text(1),q.Text(2),status,q.Integer(4),q.Integer(5),
             conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0,
-            conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0&&structuralConflicts.count({q.Text(0),q.Text(1),q.Text(2)})==0});
+            conflicts.count({q.Text(0),q.Text(1),q.Text(2)})!=0&&structuralConflicts.count({q.Text(0),q.Text(1),q.Text(2)})==0,
+            Cache::LiveStorageStore::ApiWatermark(q.Integer(5),q.IsNull(6)?std::nullopt:std::optional<int64_t>(q.Integer(6)))});
     }
-    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success,(SELECT v.number_value FROM native_inventory_source_values v WHERE v.account=s.account AND v.scope=s.scope AND v.character=s.character AND v.position=s.position AND v.key='category' AND v.kind='number' AND s.scope='Materials') FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
+    auto r=db.Prepare("SELECT s.account,s.scope,s.character,s.position,s.item_id,s.quantity,s.binding,s.bound_to,s.stat_id,s.charges,m.success,(SELECT v.number_value FROM native_inventory_source_values v WHERE v.account=s.account AND v.scope=s.scope AND v.character=s.character AND v.position=s.position AND v.key='category' AND v.kind='number' AND s.scope='Materials'),t.observed_us FROM native_inventory_slots s JOIN native_inventory_scopes m USING(account,scope,character) LEFT JOIN native_inventory_slot_stamps t USING(account,scope,character) ORDER BY s.item_id,s.account,s.scope,s.character,s.position");
     while(r.Step()){
         Row row;auto& s=row.slot;s.account=r.Text(0);s.scope=r.Text(1);s.character=r.Text(2);s.position=r.Text(3);
         s.id=static_cast<uint32_t>(r.Integer(4));s.count=r.Integer(5);s.binding=static_cast<Binding>(r.Integer(6));
         s.boundTo=r.Text(7);s.stat=r.Integer(8);s.charges=r.Integer(9);
         row.captured=r.Integer(10);
+        row.apiObservedUs=Cache::LiveStorageStore::ApiWatermark(row.captured,r.IsNull(12)?std::nullopt:std::optional<int64_t>(r.Integer(12)));
         if(!r.IsNull(11))row.materialCategory=r.Integer(11);
         (s.count>0?out.rows:out.nonStock).push_back(std::move(row));
     }
@@ -687,6 +759,8 @@ Projection ReadPrivateProjection(Database::Connection& db) {
         }else for(const auto& member:data->members)if(member.text&&member.number)
             put("progression/"+*member.text,*member.number);
     }
+    auto walletCoverage=db.Prepare("SELECT account,observed_us FROM native_wallet_live_coverage WHERE complete=1");
+    while(walletCoverage.Step())out.completeWalletUs[walletCoverage.Text(0)]=walletCoverage.Integer(1);
     auto wallet=db.Prepare("SELECT w.account,w.currency_id,w.value,coalesce(p.source,''),coalesce(p.observed_us,0),f.value,f.source,f.observed_us "
         "FROM native_wallet w LEFT JOIN native_wallet_provenance p USING(account,currency_id) "
         "LEFT JOIN native_wallet_api_observations a USING(account) "
@@ -742,6 +816,7 @@ PublicProjection ReadPublicProjection(Database::Connection& db,const Projection&
     // Live-only item definitions use the same public catalogue. Metadata
     // demand is owned by the acquisition path, never by a retained row.
     for(const auto& r:privateRows.liveItems)if(r.slot.id)ids.insert(r.slot.id);
+    for(const auto& [account,snapshot]:privateRows.liveArmory)for(const auto& [id,member]:snapshot.members)ids.insert(id);
     // Local-only metadata lookup for reported zero-count items. They never
     // participate in the separate network item-ID demand or ownership index.
     for(const auto& r:privateRows.nonStock)if(r.slot.id)ids.insert(r.slot.id);
@@ -825,6 +900,7 @@ void EnrichProjection(Projection& out,PublicProjection definitions) {
     };
     for(auto& r:out.rows)apply(r);
     for(auto& r:out.liveItems)apply(r);
+    for(auto& [account,snapshot]:out.liveArmory)for(auto& [id,member]:snapshot.members)apply(member.row);
     for(auto& r:out.nonStock)apply(r);
     for(auto& [id,g]:out.guilds){for(auto& r:g.rows)apply(r);for(auto& r:g.nonStock)apply(r);}
     out.materialCategories=std::move(definitions.materialCategories);
@@ -842,11 +918,19 @@ void EnrichProjection(Projection& out,PublicProjection definitions) {
         const bool ak=definitions.currencies.count(a.id)!=0,bk=definitions.currencies.count(b.id)!=0;
         return std::tie(ak,a.order,a.id,a.account)<std::tie(bk,b.order,b.id,b.account);
     });
+    // API may present a selected legendary relic as an ordinary equipped
+    // parent with count one. Retain the location in the derived browser,
+    // but never credit the selected effect as a physical copy. The private
+    // observation and actual Armory ownership remain unchanged.
     // Account-wide legendary unlock quantities are authoritative. A socket
     // reference to a known legendary ID must not increase ownership totals.
     std::set<std::pair<std::string,uint32_t>> unlocks;
     for(const auto& row:out.rows)if(row.slot.scope=="Legendary Armory")
         unlocks.emplace(row.slot.account,row.slot.id);
+    for(auto& row:out.rows)if(row.slot.scope=="Equipment"){
+        if(unlocks.count({row.slot.account,row.slot.id}))row.slot.armoryReference=true;
+        if(row.slot.armoryReference||SelectedLegendaryEffect(row))row.slot.count=0;
+    }
     out.rows.erase(std::remove_if(out.rows.begin(),out.rows.end(),[&](const Row& row){
         return InstalledObservation(row.slot)&&
             (row.rarity=="Legendary"||unlocks.count({row.slot.account,row.slot.id})!=0);

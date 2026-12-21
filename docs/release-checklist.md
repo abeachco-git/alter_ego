@@ -21,7 +21,7 @@ This is a release gate, not an implementation plan. Track feature work in the [r
 
 ## Build and validation
 
-Routine development stays on experimental; main is the reviewed integration branch. The first independent DLL publication is still pending. Public seed publication is separate; it does not count as an application release.
+Routine development stays on experimental; main is the reviewed integration branch. The first independent Alter Ego DLL publication is still pending. GW2 Live v0.1.0 has been published independently; companion and public seed publication do not count as application releases. See [development status](development-status.md).
 
 - [ ] Pass offline regression, Windows x64 UCRT compilation, resource and binary verification for the exact release commit; package complete license notices.
 - [ ] Explicitly qualify both native seed generators at the release commit (offline dispatch or `[seed-verify]`) and verify runtime compatibility with the currently published ArenaNet Standard/Full and Wiki archives without acquisition or publication. Record exact archive digests and verification evidence; a routine admission skip alone is not release qualification.

@@ -10,23 +10,33 @@ struct EquipmentGridEvidence {
     std::vector<const Row*> retrieved{};
     std::vector<const LiveItemEvidence*> observed{};
     std::optional<int64_t> armoryOwned{};
+    bool SelectedEffect()const{
+        return std::any_of(retrieved.begin(),retrieved.end(),[](const auto* row){return SelectedLegendaryEffect(*row);})||
+            std::any_of(observed.begin(),observed.end(),[](const auto* row){return SelectedLegendaryEffect(*row);});
+    }
     bool HasApiQuantity()const{
-        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return !r->slot.physicalLiveSocket;});
+        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return !PhysicalLiveQuantity(r->slot)&&!r->slot.armoryReference&&!SelectedLegendaryEffect(*r);});
+    }
+    bool IncompleteQuantity()const{
+        return std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return r->slot.equipmentQuantityIncomplete;});
     }
     const char* QuantitySource(bool location=false)const{
         const bool api=HasApiQuantity();
-        const bool live=std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return r->slot.physicalLiveSocket;});
+        const bool live=std::any_of(retrieved.begin(),retrieved.end(),[](const Row* r){return PhysicalLiveQuantity(r->slot);});
         if(location)return live?(api?"Live location; Live + API quantity":"Live"):"Live location; API quantity";
         return live?(api?"Live + API":"Live"):"API";
     }
     std::optional<int64_t> RetrievedQuantity()const{
+        if(SelectedEffect())return int64_t{0};
         if(retrieved.empty())return {};
-        int64_t count=0;
+        int64_t count=0;bool physical=false;
         for(const auto* row:retrieved){
+            if(row->slot.armoryReference)continue;
+            physical=true;
             if(row->slot.count<0||row->slot.count>std::numeric_limits<int64_t>::max()-count)return {};
             count+=row->slot.count;
         }
-        return count;
+        return physical?std::optional<int64_t>(count):std::nullopt;
     }
 };
 inline bool EquipmentSocketReference(const Slot& s){
@@ -59,10 +69,10 @@ struct PhysicalSection {
 // One display quantity feeds both the cell overlay and hover. Material
 // zero is a real balance; a positional Live item can lack a quantity.
 inline std::optional<int64_t> PhysicalItemQuantity(const Row* api,const LiveItemEvidence* live){
-    if(!live)return api?std::optional<int64_t>(api->slot.count):std::nullopt;
+    if((live&&SelectedLegendaryEffect(*live))||(!live&&api&&SelectedLegendaryEffect(*api)))return int64_t{0};
+    if(!live)return api&&!api->slot.armoryQuantityUnknown?std::optional<int64_t>(api->slot.count):std::nullopt;
     const auto& slot=live->slot;
     if(LiveQuantityKnown(slot))return slot.count;
-    if(api&&api->slot.id==slot.id)return api->slot.count;
     return std::nullopt;
 }
 inline std::string PhysicalQuantityBadge(const std::string& scope,std::optional<int64_t> count){
@@ -120,7 +130,13 @@ inline std::vector<PhysicalSection> ReconciledEquipmentGrid(const Projection& p,
             if(found!=armory.end())evidence.armoryOwned=found->second;
         }
         const auto type=live&&!live->type.empty()?live->type:api&&!api->type.empty()?api->type:"Unknown type";
-        auto& part=installed?section("installed","Installed observations"):section(type,type);
+        // An independently contradicted API location is history, not an
+        // ordinary equipped tile. Keep an unresolved physical observation
+        // visible separately when the remaining template extent is partial.
+        const bool priorOnly=!live&&!evidence.retrieved.empty()&&std::all_of(
+            evidence.retrieved.begin(),evidence.retrieved.end(),[](const Row* row){return row->slot.priorEquipmentLocation;});
+        auto& part=priorOnly?section("prior-equipment","Prior API equipment locations"):
+            installed?section("installed","Installed observations"):section(type,type);
         const auto index=part.cells.size();part.cells.push_back(api);
         if(live)part.liveCells.emplace(index,live);
         part.equipmentCells.emplace(index,std::move(evidence));
@@ -135,11 +151,13 @@ inline std::vector<PhysicalSection> ReconciledEquipmentGrid(const Projection& p,
 }
 inline constexpr uint32_t MaxPhysicalSpan=100000;
 inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const GroupPath& path,
-    bool combineBags=false,bool combineBank=false,const LiveItemAdmission& admission={}){
+    bool combineBags=false,bool combineBank=false,const LiveItemAdmission& admission={},const LiveStockSelection* selected=nullptr){
     std::vector<PhysicalSection> sections;
     std::vector<const Row*> unplaced,rows,installed,containers;
     std::vector<const LiveItemEvidence*> liveRows,liveContainers;
-    const auto selection=LiveStockSelection::From(p.liveItems,admission,p.rows);
+    std::optional<LiveStockSelection> local;
+    if(!selected){local.emplace(LiveStockSelection::From(p.liveItems,admission,p.rows));selected=&*local;}
+    const auto& selection=*selected;
     if(path.storage=="Equipment"&&admission.equipmentReferences.count({path.account,path.character}))
         return ReconciledEquipmentGrid(p,path,selection);
     std::map<uint32_t,size_t> materialPlacements;
@@ -159,21 +177,6 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         else liveRows.push_back(&row);
     }
     const bool complete=selection.Replaces(path.account,path.storage,path.character);
-    // Preserve independently retrieved quantity for a matching unknown-count
-    // occupant without allowing API rows to extend complete Live geometry.
-    std::map<std::string,const Row*> quantityFallback;
-    if(complete){
-        const auto collect=[&](const std::vector<Row>& source){
-            for(const auto& row:source){
-                const auto& s=row.slot;
-                if(s.account!=path.account||s.character!=path.character||s.scope!=path.storage||
-                   !s.id||s.count<=0||InstalledObservation(s)||EquippedBagObservation(s))continue;
-                auto [it,inserted]=quantityFallback.emplace(s.position,&row);
-                if(!inserted)it->second=nullptr;
-            }
-        };
-        collect(p.rows);collect(p.nonStock);
-    }
     std::map<std::string,size_t> byKey;
     const auto section=[&](const std::string& key,const std::string& label,
                            std::optional<uint32_t> capacity=std::nullopt)->PhysicalSection&{
@@ -286,11 +289,6 @@ inline std::vector<PhysicalSection> PhysicalSections(const Projection& p,const G
         if(part.capacity&&ordinal>=*part.capacity)part.capacity.reset(); // retained geometry is no longer reliable
         if(part.cells.size()<=ordinal)part.cells.resize(static_cast<size_t>(ordinal)+1,nullptr);
         part.liveCells.emplace(ordinal,row);
-        if(complete&&!LiveQuantityKnown(row->slot)){
-            const auto it=quantityFallback.find(row->slot.position);
-            if(it!=quantityFallback.end()&&it->second&&it->second->slot.id==row->slot.id)
-                part.cells[ordinal]=it->second;
-        }
     };
     for(const auto* row:liveRows){
         const auto& s=row->slot;

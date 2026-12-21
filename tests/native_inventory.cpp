@@ -217,6 +217,50 @@ static void RetainedDemandRegression(){
 }
 
 int case_native_inventory(int,char**){
+    {
+        namespace I=AlterEgo::NativeAccounts::InventorySource;
+        namespace N=AlterEgo::NativeInventory;
+        I::ReadModel view;
+        view.accounts.push_back({"A","Account",{},{}});
+        const int64_t stamp=1000000000;
+        view.scopes[{"A","Legendary Armory",{}}].apiObservedUs=stamp+1000000;
+        auto make=[&](uint32_t id,int64_t qty){
+            N::Row r;r.slot.account="A";r.slot.scope="Legendary Armory";
+            r.slot.id=id;r.slot.count=qty;return r;
+        };
+        view.inventory.rows={make(5,9),make(8,2),make(99,1)};
+        auto& live=view.inventory.liveArmory["A"];live.latestUs=live.completeUs=stamp;
+        live.members[5]={make(5,1),stamp,stamp};
+        live.members[6]={make(6,0),stamp,stamp};
+        live.members[7]={make(7,0),stamp,0}; // actual unknown, not zero
+        live.members[8]={make(8,0),stamp,0}; // independent API quantity fallback
+        assert(!I::ArmoryCoverageStamp(view,"A"));
+        assert(I::SelectArmoryOwnership(view));
+        const auto row=[&](uint32_t id)->const N::Row*{
+            for(const auto& r:view.inventory.rows)if(r.slot.id==id)return &r;
+            return nullptr;
+        };
+        assert(row(5)&&row(5)->slot.count==1&&row(5)->slot.physicalLiveArmory);
+        assert(!row(99)&&!row(6)&&view.inventory.nonStock.size()==1&&view.inventory.nonStock.front().slot.id==6);
+        assert(row(7)&&row(7)->slot.armoryQuantityUnknown&&!N::LiveQuantityKnown(row(7)->slot));
+        assert(!N::PhysicalItemQuantity(row(7),nullptr));
+        assert(AlterEgo::RefreshEngine::LiveStorageDemand("Items","Legendary Armory",false));
+        assert(!AlterEgo::RefreshEngine::LiveStorageDemand("Items","Legendary Armory",true));
+        assert(AlterEgo::RefreshEngine::LiveReadSeconds(AlterEgo::RefreshEngine::LiveReadScope::Armory)==AlterEgo::RefreshEngine::LiveStorageSeconds);
+        assert(row(8)&&row(8)->slot.count==2&&!row(8)->slot.physicalLiveArmory);
+        I::ReadModel partial;partial.accounts=view.accounts;partial.inventory.rows={make(99,1)};
+        partial.inventory.liveArmory["A"]=live;partial.inventory.liveArmory["A"].completeUs=0;
+        assert(I::SelectArmoryOwnership(partial));
+        assert(std::any_of(partial.inventory.rows.begin(),partial.inventory.rows.end(),[](const auto& r){return r.slot.id==99;}));
+        I::ReadModel apiWins;apiWins.accounts=view.accounts;apiWins.inventory.rows={make(5,9)};
+        apiWins.inventory.liveArmory["A"]=live;apiWins.scopes[{"A","Legendary Armory",{}}].apiObservedUs=stamp+AlterEgo::RefreshEngine::PrecedenceUs;
+        assert(!I::SelectArmoryOwnership(apiWins)&&apiWins.inventory.rows.front().slot.count==9);
+        I::ReadModel full;full.accounts=view.accounts;full.inventory.liveArmory["A"].latestUs=full.inventory.liveArmory["A"].completeUs=stamp;
+        full.inventory.liveArmory["A"].members[5]={make(5,3),stamp,stamp};
+        assert(I::ArmoryCoverageStamp(full,"A")==stamp/1000000&&I::SelectArmoryOwnership(full));
+        assert(I::PollingDemand(full,{},"A","Legendary Armory",{}).Covered()==stamp/1000000);
+    }
+
     EquipmentOwnershipRegression();
     {
         namespace R=AlterEgo::RefreshStatus;
@@ -551,6 +595,119 @@ int case_native_inventory(int,char**){
         auto mixed=group->rows;mixed.push_back(0);
         const auto total=visionDetail.LocationAmounts(grid.inventory,mixed);
         assert(total.hasQuantity&&!total.unknown&&total.quantity==1&&total.usageLocations==2);
+        // Selected legendary rune, sigil and relic definitions are not stock.
+        // Exercise the actual enriched API projection and shared list/detail
+        // paths, including a single location, multiple tabs and distinct
+        // same-name ordinary definitions. No metadata means no inferred zero.
+        Projection effects;
+        PublicProjection definitions;
+        const auto definition=[&](uint32_t id,const char* name,const char* rarity,const char* type){
+            definitions.items[id]={name,rarity,type,{},{}};
+        };
+        definition(101,"Superior Rune of Infiltration","Legendary","UpgradeComponent");
+        definition(102,"Superior Sigil of Force","Legendary","UpgradeComponent");
+        definition(103,"Relic of Peitha","Legendary","Relic");
+        definition(104,"Superior Rune of Infiltration","Exotic","UpgradeComponent");
+        definition(105,"Superior Sigil of Force","Exotic","UpgradeComponent");
+        definition(106,"Relic of Peitha","Exotic","Relic");
+        definition(107,"Legendary Relic","Legendary","Relic");
+        definition(108,"Legendary armor","Legendary","Armor");
+        definition(109,"Legendary weapon","Legendary","Weapon");
+        definition(110,"Stat-selectable weapon","Ascended","Weapon");
+        definition(111,"Stat-selectable armor","Ascended","Armor");
+        const auto apiRow=[&](uint32_t id,const std::string& scope,const std::string& pos,int64_t count){
+            Row row;row.slot.id=id;row.slot.account="a";row.slot.scope=scope;
+            row.slot.character=scope=="Equipment"?"Hero":"";
+            row.slot.position=pos;row.slot.count=count;effects.rows.push_back(std::move(row));
+        };
+        apiRow(101,"Equipment","@installed/equipment/101",1);
+        apiRow(102,"Equipment","@installed/equipment/102",1);
+        apiRow(103,"Equipment","0/Relic",1);
+        apiRow(104,"Equipment","@installed/equipment/104",5);
+        apiRow(105,"Equipment","@installed/equipment/105",2);
+        apiRow(106,"Equipment","1/Relic",1);
+        apiRow(107,"Legendary Armory","0",1);
+        apiRow(108,"Legendary Armory","1",1);
+        apiRow(109,"Legendary Armory","2",2);
+        apiRow(108,"Equipment","4/Helm",1); // same exact Armory ID, not another copy
+        apiRow(109,"Equipment","5/WeaponB1",1);
+        apiRow(110,"Equipment","2/WeaponA1",1);
+        apiRow(111,"Equipment","3/Helm",1);
+        const auto liveRow=[&](uint32_t id,const std::string& pos,bool armory=false){
+            LiveItemEvidence row;row.slot.id=id;row.slot.account="a";row.slot.scope="Equipment";
+            row.slot.character="Hero";row.slot.position=pos;row.slot.equipmentReference=true;
+            row.slot.equipmentTemplate=1;row.slot.equipmentTemplateActive=true;
+            row.slot.armoryReference=armory;row.observedUs=104000000;
+            effects.liveItems.push_back(std::move(row));
+        };
+        liveRow(101,"@equipped/Helm/Installed upgrade 1");
+        liveRow(102,"@equipped/WeaponA1/Installed upgrade 1");
+        liveRow(102,"@equipped/Template 2/WeaponA1/Installed upgrade 1");
+        liveRow(103,"0/Relic"); // API count one is selected effect, not stock
+        liveRow(107,"@equipped/Template 2/Relic",true);
+        liveRow(108,"@equipped/Template 2/Helm",true);
+        liveRow(109,"@equipped/Template 2/WeaponA1",true);
+        liveRow(112,"@equipped/Template 3/WeaponA1"); // unknown definition
+        EnrichProjection(effects,std::move(definitions));
+        const auto search=[&](const std::string& scope,const LiveItemAdmission& admission){
+            return SearchInventory(effects,{},{},scope,{},{},{},{},0,0,false,true,false,
+                [](const auto&){return true;},[](const auto&){return true;},[](const auto&){return true;},
+                [](const auto&){return true;},{},{},admission);
+        };
+        const auto full=search("",gridAdmission);
+        const auto equippedOnly=search("Equipment",gridAdmission);
+        const auto locate=[](const auto& groups,uint32_t id)->const InventorySearchGroup&{
+            const auto it=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.id==id;});
+            assert(it!=groups.end());return *it;
+        };
+        for(uint32_t id:{101u,102u,103u}){
+            const auto& owned=locate(full,id);
+            assert(owned.count==0&&!HasUnknownItemQuantity(owned,any));
+            assert(!InventoryQuantityVisible(true,owned.count,0,HasUnknownItemQuantity(owned,any)));
+            std::vector<size_t> indices;
+            for(size_t i=0;i<effects.rows.size();++i)if(effects.rows[i].slot.id==id)indices.push_back(i);
+            const auto detail=PrepareSelectedItem(effects,indices,id,{},false,[](const auto&){return true;},gridAdmission);
+            assert(detail.personalTotal==0&&!detail.unknownQuantity&&detail.locations.size()==1);
+            const auto& locations=detail.locations.front();
+            const auto amount=detail.LocationAmounts(effects,locations.rows);
+            assert(amount.usageLocations==(id==102?2u:1u)&&amount.otherLocations==0);
+            assert(locations.summary.otherLocations==locations.rows.size()&&!locations.bags.empty());
+        }
+        assert(locate(search("Equipment",{}),103).count==0); // API only relic
+        for(uint32_t id:{107u,108u,109u}){
+            const auto& owned=locate(full,id);
+            assert(owned.count==(id==109?2:1));
+            const auto& filtered=locate(equippedOnly,id);
+            assert(filtered.count==0&&!HasUnknownItemQuantity(filtered,any));
+        }
+        assert(locate(full,104).count==5&&locate(full,105).count==2&&locate(full,106).count==1);
+        assert(locate(full,110).count==1&&locate(full,111).count==1);
+        assert(HasUnknownItemQuantity(locate(full,112),any));
+        const auto effectGrid=PhysicalSections(effects,GroupPath{"a","Hero","Equipment"},false,false,gridAdmission);
+        size_t selectedEffects=0;
+        for(const auto& section:effectGrid)for(size_t i=0;i<section.cells.size();++i){
+            const auto* cell=section.EquipmentAt(i);
+            if(cell&&cell->SelectedEffect()){
+                ++selectedEffects;assert(cell->RetrievedQuantity()==0);
+            }
+        }
+        assert(selectedEffects==3);
+        // Real active-equipment publication must pair the retained API
+        // zero-contribution location rather than display it twice.
+        S::ReadModel effectModel=model;
+        effectModel.inventory=effects;
+        effectModel.inventory.liveItems.clear();
+        effectModel.displayEquipmentReferences.clear();
+        S::ReindexView(effectModel);
+        S::ProjectEquipmentInstanceReferences(effectModel,address,{equip(0,GWL_EQUIP_RELIC,103,1)},105000000);
+        const auto selectedPosition=std::find_if(effectModel.inventory.liveItems.begin(),effectModel.inventory.liveItems.end(),
+            [](const auto& row){return row.slot.id==103;});
+        assert(selectedPosition!=effectModel.inventory.liveItems.end()&&selectedPosition->slot.position=="0/Relic");
+        LiveItemAdmission pairedAdmission;pairedAdmission.equipmentReferences=effectModel.displayEquipmentReferences;
+        const auto pairedEffect=PrepareSelectedItem(effectModel.inventory,effectModel.index.at(103),103,{},false,
+            [](const auto&){return true;},pairedAdmission);
+        assert(pairedEffect.personalTotal==0&&!pairedEffect.unknownQuantity&&pairedEffect.liveRows.empty());
+        assert(pairedEffect.locations.size()==1&&pairedEffect.locations.front().rows.size()==1);
         auto wrong=address;++wrong.binding.revision;
         const auto before=model.inventory.liveItems.size();
         S::ProjectEquipmentInstanceReferences(model,wrong,rows,101000000);
@@ -638,6 +795,11 @@ int case_native_inventory(int,char**){
                 auto display=S::PublishedItemAdmission(v,address,c,L::Capability(domain),when);
                 assert(total(display)==5);
                 S::AdmitStorageHistory(v,display,activity,"a");
+                if(domain==L::Domain::Armory){
+                    // Armory quantities use account-keyed semantic ownership, never positional stock admission.
+                    assert(total(display)==5&&!display.Retained(measured)&&!display.Matches(measured));
+                    continue;
+                }
                 assert(total(display)==2&&display.Retained(measured)&&display.Matches(measured));
                 const auto results=SearchInventory(projection,{},{},scope,{},{},{},{},0,0,false,true,false,
                     [](const auto&){return true;},[](const Row&){return true;},
@@ -656,6 +818,7 @@ int case_native_inventory(int,char**){
                 assert(total(display)==0);
                 slot=measured.slot;
             }
+            if(domain==L::Domain::Armory)continue; // no positional conflict coordinates
             projection.positionConflicts.emplace("a",scope,name,42);
             projection.positionConflictRows[{"a",scope,name,42}].insert(api.slot.position);
             projection.materialConflicts.emplace("a",42);
@@ -810,8 +973,8 @@ int case_native_inventory(int,char**){
         admission.completeRows={{"Bank",1}};
         const auto unknownStock=S::SelectLiveStock(model,admission);
         assert(unknownStock.Replaces("Bank","")&&!unknownStock.CompleteQuantities("Bank",""));
-        assert(!unknownStock.Supersedes(bank.slot)); // matching API fallback, not complete usable stock
-        assert(assess(admission).count==5&&!assess(admission).complete);
+        assert(unknownStock.Supersedes(bank.slot)); // Live owns identity, not usable quantity
+        assert(assess(admission).count==2&&!assess(admission).complete);
         auto otherOccupant=bank.slot;otherOccupant.id=43;
         assert(unknownStock.Supersedes(otherOccupant));
         model.inventory.liveItems[0].slot.id=0;
@@ -988,23 +1151,23 @@ int case_native_inventory(int,char**){
         publish({observed(changed,100)});checkSockets(1,bankReceipt);
         changed.id=newItem;changed.count=1;
         publish({observed(changed,100)});checkSockets(1,bankReceipt);
-        // Full extent includes the unaffected matching parent. Its socket
-        // remains independently supported despite missing Live socket fields.
+        // Both parents are selected by Live. Unobserved sockets do not
+        // inherit old API ownership, even for an identical parent ID.
         publish({observed(changed,100),observed(neighbor.slot,100)});
-        bankReceipt.completeRows={{"Bank",2}};checkSockets(1,bankReceipt);
-        changed.id=oldItem;changed.count=2; // same identity, quantity is independent
-        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(2,bankReceipt);
-        changed.count=0; // occupied with unknown quantity
-        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(2,bankReceipt);
+        bankReceipt.completeRows={{"Bank",2}};checkSockets(0,bankReceipt);
+        changed.id=oldItem;changed.count=2;
+        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(0,bankReceipt);
+        changed.count=0; // occupied with ambiguous quantity
+        publish({observed(changed,100),observed(neighbor.slot,100)});checkSockets(0,bankReceipt);
         // Complete absent coordinate contradicts the old parent's socket.
-        publish({observed(neighbor.slot,100)});bankReceipt.completeRows={{"Bank",1}};checkSockets(1,bankReceipt);
+        publish({observed(neighbor.slot,100)});bankReceipt.completeRows={{"Bank",1}};checkSockets(0,bankReceipt);
         // Partial omitted parent cannot establish absence.
-        bankReceipt.completeRows.clear();checkSockets(2,bankReceipt);
+        bankReceipt.completeRows.clear();checkSockets(1,bankReceipt);
         // Expired receipt and restoration retain the original API evidence.
         changed.id=newItem;changed.count=1;publish({observed(changed,100)});
         checkSockets(2,{});checkSockets(1,bankReceipt);
         auto later=bankReceipt;later.receipts["Bank"]=101;checkSockets(2,later);
-        changed.id=oldItem;publish({observed(changed,101)});checkSockets(2,later);
+        changed.id=oldItem;publish({observed(changed,101)});checkSockets(1,later);
 
         // Confirmed bag geometry applies only to dependent coordinates.
         // Three same-ID stacks: one excluded, one valid in that bag and
@@ -1044,7 +1207,7 @@ int case_native_inventory(int,char**){
         // where a container geometry observation is inconsistent.
         container.bagCapacity=2;
         publish({observed(container,200),observed(excluded.slot,200)});
-        checkBags(16,10,bagsReceipt);
+        checkBags(16,0,bagsReceipt);
         // The omitted bag in a partial observation does not imply empty.
         container.position="@bag/1";container.id=9002;container.bagCapacity=4;
         publish({observed(container,200)});checkBags(16,10,bagsReceipt);
@@ -1146,7 +1309,7 @@ int case_native_inventory(int,char**){
         p.liveItems[0].slot.liveBinding.reset();p.liveItems[0].slot.binding=Binding::Unknown;
         p.liveItems[0].slot.count=0;
         auto unknown=run(admission);
-        assert(unknown[0].count==3&&unknown[0].locations.size()==1);
+        assert(unknown[0].id==42&&unknown[0].count==0&&unknown[0].locations.empty()&&unknown[0].liveLocations.size()==1);
         p.liveItems[0].slot.count=6;
         auto detail=PrepareSelectedItem(p,{0},42,{},false,[](const auto&){return true;},admission);
         assert(detail.personalTotal==6&&detail.locations.size()==1&&detail.liveRows.size()==1);
@@ -1226,7 +1389,7 @@ int case_native_inventory(int,char**){
         assert(PhysicalQuantityBadge("Materials",PhysicalItemQuantity(&materialTile,&liveTile))=="1500");
         liveTile.slot.scope="Bank";liveTile.slot.count=0;
         materialTile.slot.scope="Bank";
-        assert(PhysicalItemQuantity(&materialTile,&liveTile)==1);
+        assert(!PhysicalItemQuantity(&materialTile,&liveTile));
         liveTile.slot.id=43;
         assert(!PhysicalItemQuantity(&materialTile,&liveTile));
         assert(PhysicalQuantityBadge("Bank",std::nullopt)=="?");
@@ -1335,7 +1498,7 @@ int case_native_inventory(int,char**){
         complete.rows.push_back(api);
         wholeGrid=PhysicalSections(complete,{"a","","Bank"},false,false,whole);
         assert(wholeGrid[0].cells.size()==2&&wholeGrid[0].ItemAt(0)==42);
-        assert(PhysicalItemQuantity(wholeGrid[0].cells[0],wholeGrid[0].LiveAt(0))==api.slot.count);
+        assert(!PhysicalItemQuantity(wholeGrid[0].cells[0],wholeGrid[0].LiveAt(0)));
         complete.rows.pop_back();
         complete.liveItems.pop_back();
         assert(!whole.CompleteScope(complete.liveItems,"a","Bank",""));
@@ -1412,6 +1575,14 @@ int case_native_inventory(int,char**){
         assert(qualified.size()==2&&qualified.front().id==1&&qualified.front().value==0&&qualified.back().id==3&&qualified.back().value==17);
         auto duplicate=wire;duplicate.push_back(wire.front());
         assert(LiveWallet::Qualified(duplicate).empty());
+        assert(!LiveWallet::Complete(wire,qualified,GWL_OK));
+        const std::vector<GWL_WalletRow> completeWire{{1,0,{GWL_VALUE_KNOWN,0,0}},{900,0,{GWL_VALUE_KNOWN,0,22}}};
+        assert(LiveWallet::Complete(completeWire,LiveWallet::Qualified(completeWire),GWL_OK));
+        assert(!LiveWallet::Complete(completeWire,LiveWallet::Qualified(completeWire),GWL_PARTIAL));
+        auto gemWire=completeWire;gemWire.push_back({4,0,{GWL_VALUE_KNOWN,0,19}});
+        assert(LiveWallet::Complete(gemWire,LiveWallet::Qualified(gemWire),GWL_OK));
+        gemWire.back().balance.value=0;
+        assert(LiveWallet::Complete(gemWire,LiveWallet::Qualified(gemWire),GWL_OK));
         WalletRow balance;balance.value=0;balance.source=WalletEvidence::Live;balance.observedUs=100;
         assert(LiveWallet::SelectBalance(&balance,false,true)==0);
         assert(!LiveWallet::DisplayRow(balance,true,false));
@@ -1447,6 +1618,31 @@ int case_native_inventory(int,char**){
             view.inventory.liveItems.push_back(material);wanted.materials.insert(42);
             assert(I::BalanceCoverage(view,"A","Materials",wanted,101)==100);
             assert(!I::BalanceCoverage(view,"B","Materials",wanted,101));
+            const auto browse=RefreshEngine::StorageUse::BrowseOwnership;
+            // Full endpoint coverage is deliberately different from the
+            // ordinary browsing demand for the actual recorded keys.
+            assert(!I::BalanceCoverage(view,"A","Wallet",{},101));
+            assert(I::BalanceCoverage(view,"A","Wallet",{},101,browse)==100);
+            assert(I::BalanceCoverage(view,"A","Materials",{},101,browse)==100);
+            assert(!I::BalanceCoverage(view,"A","Wallet",{},700,browse));
+            assert(!I::BalanceCoverage(view,"B","Wallet",{},101,browse));
+            assert(!I::BalanceCoverage(view,"A","Wallet",wanted,101,browse));
+            WalletRow unobserved;unobserved.account="A";unobserved.id=2;unobserved.value=0;
+            unobserved.source=WalletEvidence::Api;unobserved.observedUs=90000000;
+            view.inventory.wallet.push_back(unobserved);
+            assert(!I::BalanceCoverage(view,"A","Wallet",{},101,browse));
+            view.inventory.wallet.back().source=WalletEvidence::Live;
+            view.inventory.wallet.back().observedUs=101000000;
+            assert(I::BalanceCoverage(view,"A","Wallet",{},101,browse)==100);
+            Row apiMaterial;apiMaterial.slot.account="A";apiMaterial.slot.scope="Materials";
+            apiMaterial.slot.id=43;apiMaterial.slot.count=0;apiMaterial.captured=90;
+            view.inventory.nonStock.push_back(apiMaterial);
+            assert(!I::BalanceCoverage(view,"A","Materials",{},101,browse));
+            material.slot.id=43;material.observedUs=101000000;
+            view.inventory.liveItems.push_back(material);
+            assert(I::BalanceCoverage(view,"A","Materials",{},101,browse)==100);
+            view.blockedCredentials.insert("A");
+            assert(!I::BalanceCoverage(view,"A","Wallet",{},101,browse));
         }
         balance.apiFallback->value=0;
         assert(LiveWallet::DisplayRow(balance,true,false)->value==0);
@@ -1477,9 +1673,14 @@ int case_native_inventory(int,char**){
         GWL_ItemRow empty{GWL_ITEM_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
         L::Extent flat{2,{},true};
         auto occupiedZero=first;occupiedZero.quantity=known(0);
-        assert(!gwl_contract::row(occupiedZero));
-        assert(!L::QualifyReply(L::Domain::Bank,"account","",GWL_PARTIAL,{occupiedZero}));
-        assert(!L::QualifyReply(L::Domain::Shared,"account","",GWL_PARTIAL,{occupiedZero}));
+        assert(gwl_contract::row(occupiedZero));
+        for(const auto domain:{L::Domain::Bank,L::Domain::Shared}){
+            const auto zero=L::QualifyReply(domain,"account","",GWL_OK,{occupiedZero,empty});
+            assert(zero&&zero->completePositions&&zero->values.slots.front().id==11&&
+                zero->values.slots.front().count==0&&LiveQuantityKnown(zero->values.slots.front()));
+            const auto boundZero=L::QualifyBoundReply(domain,"account","",GWL_OK,{{occupiedZero,{}},{empty,{}}},true);
+            assert(boundZero&&LiveQuantityKnown(boundZero->values.slots.front()));
+        }
         auto admitted=L::Qualify(L::Domain::Bank,"account","",flat,GWL_OK,{first,empty});
         assert(admitted&&admitted->completePositions&&admitted->values.slots.size()==2);
         assert(admitted->values.slots.front().id==11&&admitted->values.slots.front().count==5);
@@ -1510,7 +1711,8 @@ int case_native_inventory(int,char**){
         L::Extent bagLayout{0,{2u,0u},true};
         GWL_ItemRow bag{GWL_BAG_POSITION,0,0,GWL_SLOT_OCCUPIED,known(99),known(1),known(2)};
         GWL_ItemRow absentBag{GWL_BAG_POSITION,0,1,GWL_SLOT_EMPTY,{},{},{}};
-        assert(!L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{bag,occupiedZero}));
+        const auto bagZero=L::QualifyReply(L::Domain::Bags,"account","Hero",GWL_PARTIAL,{bag,occupiedZero});
+        assert(bagZero&&bagZero->values.slots.front().id==11&&LiveQuantityKnown(bagZero->values.slots.front()));
         admitted=L::Qualify(L::Domain::Bags,"account","Hero",bagLayout,GWL_OK,{empty,absentBag,first,bag});
         assert(admitted&&admitted->completePositions&&admitted->values.containers.size()==2);
         assert(admitted->values.containers[0].capacity==2&&!admitted->values.containers[1].item);
@@ -4048,6 +4250,49 @@ INSERT INTO character_identity_pending VALUES('A',1);
         }
         std::filesystem::remove_all(r);
     }
+    {
+        const auto r=root+"-complete-live-wallet";
+        const std::vector<CurrencyBalance> initial{{1,9},{900,88}};
+        RecordWallet(r,{"A","Wallet","","Ready",100,100},&initial,100000000);
+        assert(RecordLiveWallet(r,"A",101000000,{{1,0}}, {},true));
+        auto snapshot=Read(r);
+        auto find=[&](uint32_t id)->const WalletRow&{
+            auto it=std::find_if(snapshot.wallet.begin(),snapshot.wallet.end(),[&](const auto& row){return row.account=="A"&&row.id==id;});
+            assert(it!=snapshot.wallet.end());return *it;
+        };
+        assert(LiveWallet::CompleteStamp(snapshot,"A")==101000000&&find(900).value==0);
+        const std::vector<CurrencyBalance> late{{1,50},{900,70},{901,60},{4,23}};
+        RecordWallet(r,{"A","Wallet","","Ready",102,102},&late,102000000);
+        snapshot=Read(r);
+        assert(find(1).value==0&&find(900).value==0&&find(901).value==0);
+        assert(LiveWallet::DisplayRow(find(901),false)->source==WalletEvidence::Live);
+        assert(LiveWallet::DisplayRow(find(901),false,false)->value==60);
+        assert(find(4).source==WalletEvidence::Api&&find(4).value==23);
+        namespace I=NativeAccounts::InventorySource;
+        I::ReadModel model;model.inventory=snapshot;
+        RefreshEngine::BalanceDemand needed;needed.currencies={901,902};
+        assert(I::BalanceCoverage(model,"A","Wallet",needed,102)==101);
+        needed.currencies.insert(4);
+        assert(!I::BalanceCoverage(model,"A","Wallet",needed,102));
+        assert(RecordLiveWallet(r,"A",103000000,{{1,2}}));
+        snapshot=Read(r);
+        assert(LiveWallet::CompleteStamp(snapshot,"A")==0&&find(901).value==0&&find(901).observedUs==101000000);
+        assert(RecordLiveWallet(r,"A",104000000,{{1,2},{901,11}}, {},true));
+        snapshot=Read(r);
+        assert(find(901).value==11&&find(900).value==0);
+        // Complete old provider receipt did not assert Gem absence. A new
+        // explicit Gem row supersedes stale API and shares browse coverage.
+        assert(find(4).source==WalletEvidence::Api&&find(4).value==23);
+        assert(RecordLiveWallet(r,"A",105000000,{{1,2},{901,11},{4,19}}, {},true));
+        snapshot=Read(r);model.inventory=snapshot;
+        assert(find(4).source==WalletEvidence::Live&&find(4).value==19);
+        assert(I::BalanceCoverage(model,"A","Wallet",needed,105)==105);
+        assert(RecordLiveWallet(r,"A",106000000,{{1,2},{901,11},{4,0}}, {},true));
+        snapshot=Read(r);model.inventory=snapshot;
+        assert(find(4).source==WalletEvidence::Live&&find(4).value==0);
+        assert(LiveWallet::DisplayRow(find(4),false)->value==0);
+        assert(I::BalanceCoverage(model,"A","Wallet",needed,106)==106);
+    }
     auto wallet=ParseWallet(Json::parse(R"([{"id":1,"value":123456},{"id":2,"value":0}])"));
     RecordWallet(root,{"account-a","Wallet","","Ready",200,200},&wallet);
     RecordWallet(root,{"account-a","Wallet","","Failed",201,0});
@@ -4343,6 +4588,519 @@ INSERT INTO character_identity_pending VALUES('A',1);
         SellableQuantity overflow;auto huge=bag;huge.count=std::numeric_limits<int64_t>::max();
         overflow.Add(huge,flags,true,true);overflow.Add(bag,flags,true,true);
         assert(!overflow.count);overflow.Add(bag,flags,true,true);assert(!overflow.count);
+    }
+    {
+        // Fresh Live positions and material quantities are independent of
+        // complete API endpoint coverage, including explicit material zero.
+        namespace I=NativeAccounts::InventorySource;
+        namespace R=RefreshStatus;
+        I::ReadModel model;
+        LiveItemAdmission admission;admission.account="a";admission.character="Hero";
+        auto add=[&](const char* scope,const char* name,uint32_t id,int64_t count,const char* position){
+            LiveItemEvidence e;e.slot.account="a";e.slot.scope=scope;e.slot.character=name;
+            e.slot.id=id;e.slot.count=count;e.slot.position=position;e.observedUs=100000000;
+            model.inventory.liveItems.push_back(e);admission.receipts[scope]=e.observedUs;
+        };
+        add("Bank","",20,1,"0");add("Shared inventory","",21,2,"0");
+        add("Bags","Hero",22,1,"0/0");add("Materials","",23,0,"23");
+        const auto observe=[&](const LiveItemAdmission& input,int64_t now,bool walletEnabled=true){
+            const InventoryDisplaySelection display(model.inventory,input);
+            const auto wallet=LiveWallet::DisplayRows(model.inventory.wallet,walletEnabled,model.blockedCredentials);
+            return I::StorageDisplayObservations(model,display,wallet,now);
+        };
+        const auto fresh=observe(admission,101);
+        assert(fresh.size()==4);
+        for(const auto& [key,group]:fresh)assert(group.live.current==1&&group.live.oldest==100&&!group.api.count);
+        assert(!I::PollingDemand(model,admission,"a","Bank",{}).Covered());
+        auto complete=admission;
+        for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+            const std::string name=std::string(scope)=="Bags"?"Hero":"";
+            complete.completeRows[scope]=1;
+            const auto demand=I::PollingDemand(model,complete,"a",scope,name);
+            assert(!demand.Covered()&&demand.OwnershipCovered()==100);
+            assert(I::StorageOwnershipDisplayScope(demand,scope,name,101,true));
+            using U=RefreshEngine::StorageUse;
+            const auto browse=I::StorageRequiredFields(RefreshEngine::InventoryBrowseUse(false));
+            const auto binding=I::StorageRequiredFields(RefreshEngine::InventoryBrowseUse(true));
+            assert(I::PollingDemand(model,complete,"a",scope,name,browse).Covered()==100);
+            assert(!I::PollingDemand(model,complete,"a",scope,name,binding).Covered());
+            assert(!I::PollingDemand(model,complete,"a",scope,name,I::StorageRequiredFields(U::UsableStock)).Covered());
+            assert(I::PollingDemand(model,complete,"a",scope,name,I::StorageRequiredFields(U::Capacity)).Covered()==100);
+            auto unknown=model;
+            for(auto& row:unknown.inventory.liveItems)if(row.slot.scope==scope)row.slot.count=0;
+            assert(I::PollingDemand(unknown,complete,"a",scope,name,browse).Covered()==100);
+            assert(!I::PollingDemand(unknown,complete,"a",scope,name,I::StorageRequiredFields(U::UsableStock)).Covered());
+            for(auto& row:unknown.inventory.liveItems)if(row.slot.scope==scope)row.slot.id=0;
+            assert(I::PollingDemand(unknown,complete,"a",scope,name,browse).Covered()==100);
+            auto partial=complete;partial.completeRows[scope]=2;
+            assert(!I::PollingDemand(model,partial,"a",scope,name,browse).Covered());
+        }
+        assert(!I::BalanceCoverage(model,"a","Materials",{},101));
+        RefreshEngine::BalanceDemand wanted;wanted.materials.insert(23);
+        assert(I::BalanceCoverage(model,"a","Materials",wanted,101)==100);
+        auto old=observe(admission,700);
+        for(const auto& [key,group]:old)assert(!group.live.current&&group.live.oldest==100);
+        I::StorageFreshnessSummary summary;summary.live=fresh.at({"a","Materials",{}}).live;
+        auto api=R::TimedScope(90,0,101,600,true);
+        summary.api.Add(api,101);
+        assert(summary.Row("Materials",101).value=="Live: just now / API: just now");
+        // A failed or contradicted old API stock observation cannot color
+        // independently qualified ownership. Real activity failures stay
+        // in the retrieval projection; ordinary expiry is not a warning.
+        auto due=R::TimedScope(100,0,800,600,true);
+        R::Aggregate cached;cached.Add(due,800);
+        assert(R::RetainedFreshnessLabel(cached)=="Cached data");
+        assert(R::FreshnessTone(cached,R::FreshnessStyle::Retained)==R::Tone::Normal);
+        assert(R::FreshnessTone(cached,R::FreshnessStyle::Strict)==R::Tone::Warning);
+        R::Aggregate missing;missing.Add(R::Scope{},800);
+        assert(R::FreshnessTone(missing,R::FreshnessStyle::Retained)==R::Tone::Warning);
+        I::StorageFreshnessSummary mixed;mixed.live=fresh.at({"a","Materials",{}}).live;
+        mixed.api=cached;
+        assert(mixed.Row("Materials",800).tone==R::Tone::Normal);
+        for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+            const std::string name=std::string(scope)=="Bags"?"Hero":"";
+            I::StorageDemand detailOnly{I::StorageBinding|I::StorageInstanceDetails,100000000,I::StoragePositions|I::StorageQuantities};
+            assert(!detailOnly.Covered());
+            const auto selected=I::StorageOwnershipDisplayScope(detailOnly,scope,name,101,true);
+            assert(selected&&selected->fresh&&selected->success==100);
+            I::StorageFreshnessSummary ownership;ownership.live.Add(*selected,101);
+            assert(ownership.Row(scope,101).tone==R::Tone::Normal);
+            assert(ownership.Row(scope,101).value=="Live: just now");
+            auto retained=I::StorageOwnershipDisplayScope(detailOnly,scope,name,800,true);
+            assert(retained&&!retained->fresh&&retained->success==100);
+            auto capacityOnly=detailOnly;capacityOnly.qualifiedFields=I::StoragePositions;
+            assert(!I::StorageOwnershipDisplayScope(capacityOnly,scope,name,101,true));
+            for(auto field:{I::StoragePositions,I::StorageQuantities,I::StoragePhysical}){
+                auto incomplete=detailOnly;incomplete.remainder|=field;
+                assert(!I::StorageOwnershipDisplayScope(incomplete,scope,name,101,true));
+            }
+        }
+        assert(!I::StorageOwnershipDisplayScope({0,100000000},"Materials","",101,true));
+        assert(!I::StorageOwnershipDisplayScope({0,100000000},"Wallet","",101,true));
+        // Actual winning records, not polling eligibility: agreeing Live
+        // counts, explicit zeros and superseded API rows need no API label.
+        auto addApi=[&](const Slot& slot,int64_t count,int64_t stamp){
+            Row row;row.slot=slot;row.slot.count=count;row.captured=stamp;
+            row.apiObservedUs=stamp*1000000;model.inventory.rows.push_back(row);
+        };
+        addApi(model.inventory.liveItems[0].slot,1,90);
+        addApi(model.inventory.liveItems[3].slot,5,90);
+        auto selected=observe(admission,101);
+        assert(!selected.at({"a","Bank",{}}).api.count);
+        assert(!selected.at({"a","Materials",{}}).api.count);
+        auto alt=model.inventory.liveItems[2].slot;alt.character="Alt";
+        addApi(alt,3,80);
+        selected=observe(admission,101);
+        assert(selected.at({"a","Bags","Alt"}).api.oldest==80);
+        // Ambiguous quantity stays Live-owned in the same selector used
+        // by search, detail, physical Inventory and freshness.
+        model.inventory.liveItems[0].slot.count=0;
+        selected=observe(admission,101);
+        assert(selected.at({"a","Bank",{}}).live.count&&!selected.at({"a","Bank",{}}).api.count);
+        // Exercise the identical ownership policy across every positional
+        // scope, with positive API data, ambiguous Live count and explicit empty.
+        for(const auto* scope:{"Bank","Shared inventory","Bags"}){
+            const std::string name=std::string(scope)=="Bags"?"Hero":"";
+            Projection fixture;
+            Row api;api.slot.account="a";api.slot.scope=scope;api.slot.character=name;
+            api.slot.position=name.empty()?"0":"0/0";api.slot.id=42;api.slot.count=17;
+            api.apiObservedUs=90000000;api.captured=90;fixture.rows.push_back(api);
+            LiveItemEvidence live;live.slot=api.slot;live.slot.count=0;live.observedUs=100000000;
+            fixture.liveItems.push_back(live);
+            LiveItemAdmission receipt{"a","Hero",{{scope,100000000}}};
+            for(bool complete:{false,true}){
+                if(complete)receipt.completeRows[scope]=1;
+                const InventoryDisplaySelection selection(fixture,receipt);
+                assert(selection.Replaced(fixture.rows.front())&&selection.DisplayLive(fixture.liveItems.front()));
+                auto groups=SearchInventory(fixture,{},{},scope,{},{},{},{},0,0,false,true,false,
+                    [](const std::string&){return true;},[](const Row&){return true;},
+                    [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},receipt,nullptr,&selection);
+                assert(groups.size()==1&&groups.front().count==0&&groups.front().locations.empty());
+                assert(HasUnknownItemQuantity(groups.front(),[](const Slot&){return true;}));
+                const auto detail=PrepareSelectedItem(fixture,{0},42,{},false,[](const auto&){return true;},receipt);
+                assert(detail.personalTotal==0&&detail.unknownQuantity);
+                const auto grid=PhysicalSections(fixture,{"a",name,scope},false,false,receipt,&selection.Stock());
+                bool found=false;
+                for(const auto& section:grid)for(size_t i=0;i<section.cells.size();++i)
+                    if(section.LiveAt(i)){found=true;assert(!PhysicalItemQuantity(section.cells[i],section.LiveAt(i)));}
+                assert(found);
+                I::ReadModel publication;publication.inventory=fixture;
+                const InventoryDisplaySelection display(publication.inventory,receipt);
+                auto sources=I::StorageDisplayObservations(publication,display,{},101);
+                assert(sources.at({"a",scope,name}).live.count&&!sources.at({"a",scope,name}).api.count);
+            }
+            fixture.liveItems.front().slot.liveQuantityZero=true;
+            const InventoryDisplaySelection zeroSelection(fixture,receipt);
+            assert(zeroSelection.Replaced(fixture.rows.front())&&LiveQuantityKnown(fixture.liveItems.front().slot));
+            I::ReadModel zeroModel;zeroModel.inventory=fixture;
+            const InventoryDisplaySelection zeroDisplay(zeroModel.inventory,receipt);
+            const auto zeroSources=I::StorageDisplayObservations(zeroModel,zeroDisplay,{},101);
+            assert(zeroSources.at({"a",scope,name}).live.count&&!zeroSources.at({"a",scope,name}).api.count);
+            assert(PhysicalItemQuantity(&fixture.rows.front(),&fixture.liveItems.front())==0);
+            const auto zeroDetail=PrepareSelectedItem(fixture,{0},42,{},false,[](const auto&){return true;},receipt);
+            assert(zeroDetail.personalTotal==0&&!zeroDetail.unknownQuantity);
+        }
+        model.inventory.liveItems[0].slot.count=1;
+        WalletRow wallet;wallet.account="a";wallet.id=1;wallet.value=0;
+        wallet.source=WalletEvidence::Live;wallet.observedUs=100000000;
+        wallet.apiFallback=WalletApiFallback{4,90000000,WalletEvidence::Api};
+        model.inventory.wallet.push_back(wallet);
+        selected=observe(admission,101);
+        assert(selected.at({"a","Wallet",{}}).live.oldest==100&&!selected.at({"a","Wallet",{}}).api.count);
+        selected=observe(admission,101,false);
+        assert(selected.at({"a","Wallet",{}}).api.oldest==90&&!selected.at({"a","Wallet",{}}).live.count);
+        Row equipment;equipment.slot.account="a";equipment.slot.scope="Equipment";equipment.slot.character="Hero";
+        equipment.slot.id=42;equipment.slot.count=1;equipment.slot.physicalLiveEquipment=true;equipment.captured=100;
+        model.inventory.rows.push_back(equipment);
+        selected=observe(admission,101);
+        assert(selected.at({"a","Equipment","Hero"}).live.oldest==100&&!selected.at({"a","Equipment","Hero"}).api.count);
+        Row armory;armory.slot.account="a";armory.slot.scope="Legendary Armory";
+        armory.slot.id=44;armory.slot.count=1;armory.slot.physicalLiveArmory=true;armory.captured=100;
+        model.inventory.rows.push_back(armory);
+        Slot delivery;delivery.account="a";delivery.scope="Delivery box";delivery.id=45;
+        addApi(delivery,1,90);
+        selected=observe(admission,101);
+        assert(selected.at({"a","Legendary Armory",{}}).live.oldest==100&&!selected.at({"a","Legendary Armory",{}}).api.count);
+        assert(selected.at({"a","Delivery box",{}}).api.oldest==90&&!selected.at({"a","Delivery box",{}}).live.count);
+        // Reuse the exact selection for List, Groups, Physical and freshness.
+        // Empty flat slots and semantic zero retire stale positive stock.
+        model.inventory.liveItems[1].slot.id=0;model.inventory.liveItems[1].slot.count=0;
+        auto oldShared=model.inventory.liveItems[1].slot;oldShared.id=21;
+        addApi(oldShared,7,90);
+        const InventoryDisplaySelection display(model.inventory,admission);
+        const auto walletRows=LiveWallet::DisplayRows(model.inventory.wallet,true);
+        const auto evidence=I::StorageDisplayObservations(model,display,walletRows,101);
+        assert(evidence.at({"a","Shared inventory",{}}).live.count==1&&!evidence.at({"a","Shared inventory",{}}).api.count);
+        assert(evidence.at({"a","Materials",{}}).live.count==1&&!evidence.at({"a","Materials",{}}).api.count);
+        assert(evidence.at({"a","Wallet",{}}).live.count==1&&!evidence.at({"a","Wallet",{}}).api.count);
+        const auto search=[&](const std::string& scope,bool physical){
+            return SearchInventory(model.inventory,{},{},scope,{},{},{},{},0,0,false,true,physical,
+                [](const std::string&){return true;},[](const Row&){return true;},
+                [](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},admission,&walletRows,&display);
+        };
+        assert(search("Shared inventory",false).empty());
+        assert(search("Materials",false).empty());
+        assert(search("Wallet",false).empty());
+        const auto material=search("Materials",true),walletGroups=search("Wallet",true);
+        assert(material.size()==1&&material.front().id==23&&material.front().count==0&&material.front().liveLocations.size()==1);
+        assert(walletGroups.size()==1&&walletGroups.front().id==1&&walletGroups.front().count==0&&walletGroups.front().balances.front()->source==WalletEvidence::Live);
+        const auto sharedGrid=PhysicalSections(model.inventory,{"a",{},"Shared inventory"},false,false,admission,&display.Stock());
+        assert(sharedGrid.size()==1&&sharedGrid.front().LiveAt(0)&&sharedGrid.front().LiveAt(0)->slot.id==0);
+        const auto materialGrid=PhysicalSections(model.inventory,{"a",{},"Materials"},false,false,admission,&display.Stock());
+        assert(materialGrid.size()==1&&materialGrid.front().LiveAt(0)&&PhysicalItemQuantity(materialGrid.front().cells[0],materialGrid.front().LiveAt(0))==0);
+        const auto physicalWallet=PreparePhysicalMatches(model.inventory,walletGroups,{"a",{},"Wallet"},false,&walletRows);
+        assert(physicalWallet.wallet.size()==1&&physicalWallet.wallet.front()->value==0);
+        // No read is not an empty slot or a zero balance. Actual API stock
+        // remains the selected fallback if there is no admitted Live evidence.
+        const InventoryDisplaySelection unavailable(model.inventory,{});
+        const auto fallbackWallet=LiveWallet::DisplayRows(model.inventory.wallet,false);
+        const auto fallback=I::StorageDisplayObservations(model,unavailable,fallbackWallet,101);
+        assert(fallback.at({"a","Shared inventory",{}}).api.oldest==90&&!fallback.at({"a","Shared inventory",{}}).live.count);
+        assert(fallback.at({"a","Materials",{}}).api.oldest==90&&!fallback.at({"a","Materials",{}}).live.count);
+        assert(fallback.at({"a","Wallet",{}}).api.oldest==90&&!fallback.at({"a","Wallet",{}}).live.count);
+        // Footer freshness is selected data, while the shared refresh
+        // engine supplies API-backed freshness only for actual API facts.
+        auto liveOnly=evidence.at({"a","Materials",{}});
+        liveOnly.ApplyApiFreshness(R::Scope{});
+        R::Aggregate footer;liveOnly.AppendTo(footer,101);
+        assert(R::RetainedFreshnessLabel(footer)=="Up to date");
+        auto actualApi=fallback.at({"a","Materials",{}});
+        actualApi.ApplyApiFreshness(R::Scope{});
+        R::Aggregate cachedFooter;actualApi.AppendTo(cachedFooter,101);
+        assert(R::RetainedFreshnessLabel(cachedFooter)=="Cached data");
+        assert(actualApi.Row("Materials",101).tone==R::Tone::Normal);
+        // API-only scopes and published empty scopes share the same resolver.
+        for(const auto* scope:{"Delivery box","Guild access","Guild bank","Roster"}){
+            const ScopeState state{"a",scope,{},"Ready",90,90};
+            auto api=I::ResolveStorageFreshness(evidence,{"a",scope,{}},&state,R::Observed(90,false),101);
+            assert(api.api.oldest==90&&!api.live.count&&api.Row(scope,101).value=="API: just now");
+            auto missing=I::ResolveStorageFreshness({},{"a",scope,{}},nullptr,R::Scope{},101);
+            assert(!missing.HasEvidence()&&missing.unobserved);
+        }
+        // Live provenance cannot be replaced by an API receipt merely
+        // because a newer polling timestamp exists.
+        const ScopeState materialState{"a","Materials",{},"Ready",101,101};
+        const auto resolved=I::ResolveStorageFreshness(evidence,{"a","Materials",{}},&materialState,R::Observed(101,false),101);
+        assert(resolved.live.oldest==100&&!resolved.api.count);
+        // Restore the original no-API fixture for the admission assertions.
+        model.inventory.rows.clear();model.inventory.wallet.clear();
+        model.inventory.liveItems[3].apiUs=1300000000;
+        assert(!observe(admission,1300).count({"a","Materials",{}}));
+        assert(observe({},101).empty());
+        model.blockedCredentials.insert("a");
+        assert(observe(admission,101).empty());
+    }
+    {
+        // Exact reported move from equipment to bags. Current normal
+        // equipment locations cannot be resurrected by the old API row.
+        namespace I=NativeAccounts::InventorySource;
+        namespace C=Live::Configuration;
+        namespace P=Live::Configuration::Persistence;
+        I::ReadModel model;
+        CharacterIdentity::Address address{"a","Hero",{17,{},3},model.credentialEpoch};
+        address.binding.evidence.profession="Warrior";
+        model.bindings["a"]["Hero"]=address.binding;
+        model.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        Row sword;sword.slot.account="a";sword.slot.character="Hero";sword.slot.scope="Equipment";
+        sword.slot.id=42;sword.slot.position="0/WeaponA1";sword.slot.count=1;sword.type="Weapon";
+        sword.captured=90;sword.apiObservedUs=90000000;
+        auto tool=sword;tool.slot.id=43;tool.slot.position="1/Pick";tool.type="Gathering";
+        model.inventory.rows={sword,tool};I::ReindexView(model);
+        Character body;body.profession="Warrior";body.active_equipment_tab=1;
+        EquipmentItem occupied;occupied.id=42;occupied.slot="WeaponA1";occupied.tab=1;
+        body.equipment={occupied};
+        P::BrowsingHistory history;history.Observe(P::Receipt{P::EquipmentFields(1,&body)},90000000);
+        const auto bodies=history.Project("Warrior",[](uint32_t){return std::string{};});
+        std::vector<GWL_EquipmentInstanceRow> instances;
+        for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos){
+            GWL_EquipmentInstanceRow r{};auto& row=r.equipment.appearance.equipment;
+            row.template_index=0;row.slot=pos;row.state=GWL_SLOT_EMPTY;row.active={GWL_VALUE_KNOWN,1};
+            instances.push_back(r);
+        }
+        assert(C::CompleteEquipmentPositions(GWL_OK,instances));
+        assert(C::CompleteEquipmentPositions(GWL_PARTIAL,instances));
+        auto partial=instances;partial.pop_back();assert(!C::CompleteEquipmentPositions(GWL_OK,partial));
+        // Even when an older typed body still contains the sword, the
+        // independently admitted newer explicit empty must win selection.
+        I::ProjectBrowsingEquipmentReferences(model,address,bodies,history,&instances,100000000,100000000);
+        assert(model.inventory.rows[0].slot.priorEquipmentLocation);
+        assert(std::none_of(model.inventory.liveItems.begin(),model.inventory.liveItems.end(),[](const auto& e){return e.slot.id==42;}));
+        assert(!I::ReconcileEquipmentOwnership(model,address,instances,100000000,false));
+        LiveItemAdmission display;display.equipmentReferences=model.displayEquipmentReferences;
+        auto grid=PhysicalSections(model.inventory,{"a","Hero","Equipment"},false,false,display);
+        bool historyTile=false;
+        for(const auto& part:grid)for(size_t i=0;i<part.cells.size();++i)if(part.ItemAt(i)==42){
+            assert(part.key=="prior-equipment");historyTile=true;
+        }
+        assert(historyTile);
+        // One positive inactive use is enough to retain independent stock.
+        auto inactive=instances;
+        for(auto row:instances){
+            auto& base=row.equipment.appearance.equipment;base.template_index=1;base.active={GWL_VALUE_KNOWN,0};
+            if(base.slot==GWL_EQUIP_WEAPON_A_MAIN){base.state=GWL_SLOT_OCCUPIED;base.item_id={GWL_VALUE_KNOWN,42};}
+            inactive.push_back(row);
+        }
+        assert(C::CompleteEquipmentPositions(GWL_OK,inactive));
+        assert(!I::ReconcileEquipmentOwnership(model,address,inactive,100000000,true));
+        auto newer=model;newer.inventory.rows[0].apiObservedUs=1300000000;
+        assert(!I::ReconcileEquipmentOwnership(newer,address,instances,100000000,true));
+        LiveItemEvidence bag;bag.slot=sword.slot;bag.slot.scope="Bags";bag.slot.position="0/0";bag.observedUs=100000000;
+        model.inventory.liveItems.push_back(bag);
+        assert(I::ReconcileEquipmentOwnership(model,address,instances,100000000,true));
+        assert(model.inventory.rows.size()==1&&model.inventory.rows[0].slot.id==43);
+        assert(model.inventory.liveItems.back().slot.scope=="Bags"&&model.inventory.liveItems.back().slot.id==42);
+    }
+    {
+        // Two API copies, one remaining Live instance shared by two
+        // templates, and one moved into a bag. All Inventory presentations
+        // consume the same corrected derived publication.
+        namespace I=NativeAccounts::InventorySource;
+        namespace C=Live::Configuration;
+        I::ReadModel base;
+        CharacterIdentity::Address address{"a","Hero",{17,{},3},base.credentialEpoch};
+        address.binding.evidence.profession="Warrior";
+        base.bindings["a"]["Hero"]=address.binding;
+        base.accounts.push_back({"a","A","",{"account","characters","inventories"}});
+        const auto gear=[](uint32_t id,std::string position,std::string type){
+            Row r;r.slot.account="a";r.slot.character="Hero";r.slot.scope="Equipment";
+            r.slot.id=id;r.slot.count=1;r.slot.position=std::move(position);r.type=std::move(type);
+            r.name="Test item";r.apiObservedUs=90000000;r.captured=90;return r;
+        };
+        auto active=gear(42,"0/WeaponA1","Weapon");
+        auto inactive=gear(42,"1/Armory","Weapon");
+        auto other=active;other.slot.character="Other";
+        auto tool=gear(43,"2/Pick","Gathering");
+        auto loose=gear(55,"3/Armory","UpgradeComponent");loose.slot.count=6;
+        auto unrelated=gear(99,"4/Armory","Weapon");unrelated.slot.account="other";
+        base.inventory.rows={inactive,active,other,tool,loose,unrelated};
+        I::ReindexView(base);
+        std::vector<GWL_EquipmentInstanceRow> all;
+        for(uint32_t tab=0;tab<2;++tab)for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos){
+            GWL_EquipmentInstanceRow instance{};auto& row=instance.equipment.appearance.equipment;
+            row.template_index=tab;row.active={GWL_VALUE_KNOWN,tab==0?1u:0u};row.slot=pos;
+            row.state=pos==GWL_EQUIP_WEAPON_A_MAIN?GWL_SLOT_OCCUPIED:GWL_SLOT_EMPTY;
+            if(row.state==GWL_SLOT_OCCUPIED){row.item_id={GWL_VALUE_KNOWN,42};instance.instance_group={GWL_VALUE_KNOWN,1};}
+            all.push_back(instance);
+        }
+        assert(C::CompleteEquipmentPositions(GWL_OK,all));
+        const auto count=[&](const I::ReadModel& v){
+            int64_t n=0;for(const auto& row:v.inventory.rows)
+                if(row.slot.id==42&&row.slot.account=="a"&&row.slot.character=="Hero"&&row.slot.scope=="Equipment")n+=row.slot.count;
+            return n;
+        };
+        auto model=base;
+        I::ProjectEquipmentInstanceReferences(model,address,all,100000000);
+        LiveItemEvidence bag;bag.slot=active.slot;bag.slot.scope="Bags";bag.slot.position="0/0";bag.observedUs=100000000;
+        model.inventory.liveItems.push_back(bag);
+        assert(!I::ReconcileEquipmentOwnership(model,address,all,100000000,false)&&count(model)==2);
+        assert(I::ReconcileEquipmentOwnership(model,address,all,100000000,true)&&count(model)==1);
+        I::ReindexView(model);
+        assert(count(base)==2);
+        assert(model.inventory.rows.size()==5&&model.inventory.rows.front().slot.position=="0/WeaponA1");
+        assert(std::any_of(model.inventory.rows.begin(),model.inventory.rows.end(),[](const auto& r){return r.slot.id==55&&r.slot.count==6;}));
+        LiveItemAdmission admission;admission.account="a";admission.character="Hero";
+        admission.receipts["Bags"]=100000000;admission.equipmentReferences=model.displayEquipmentReferences;
+        const auto allowed=[](const auto& account){return account=="a";};
+        const auto groups=SearchInventory(model.inventory,{},{}, "",{},{},{},{"42"},0,0,false,true,false,
+            allowed,[](const Row&){return true;},[](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},admission);
+        assert(groups.size()==1);
+        const auto grouped=InventoryGroupCounts(groups.front(),[](const Slot& s){return GroupPath{s.account,s.character,s.scope};});
+        assert(grouped.at({"a","Hero","Equipment"})==1&&grouped.at({"a","Hero","Bags"})==1);
+        const auto detail=PrepareSelectedItem(model.inventory,model.index.at(42),42,{},false,allowed,admission);
+        assert(detail.personalTotal==3); // two on Hero, independent copy on Other
+        assert(groups.front().count==detail.personalTotal);
+        const auto grid=PhysicalSections(model.inventory,{"a","Hero","Equipment"},false,false,admission);
+        bool found=false;
+        for(const auto& section:grid)for(size_t i=0;i<section.cells.size();++i)
+            if(section.ItemAt(i)==42){assert(section.EquipmentAt(i)->RetrievedQuantity()==1);found=true;}
+        assert(found);
+        // The same rule handles a former active weapon slot, and a
+        // slotless ordinary gear stack, without an item-specific exception.
+        auto oldSlot=base;oldSlot.inventory.rows.front().slot.position="1/WeaponA2";
+        I::ProjectEquipmentInstanceReferences(oldSlot,address,all,100000000);
+        assert(I::ReconcileEquipmentOwnership(oldSlot,address,all,100000000,true)&&count(oldSlot)==1);
+        assert(oldSlot.inventory.rows.front().slot.position=="0/WeaponA1");
+        auto stack=base;stack.inventory.rows.erase(stack.inventory.rows.begin()+1);
+        stack.inventory.rows.front().slot.count=2;
+        assert(I::ReconcileEquipmentOwnership(stack,address,all,100000000,true)&&count(stack)==1);
+        // An Armory unlock is independent of template-instance grouping.
+        auto legendary=base;auto unlock=active;unlock.slot.scope="Legendary Armory";unlock.slot.character.clear();
+        legendary.inventory.rows.push_back(unlock);
+        assert(!I::ReconcileEquipmentOwnership(legendary,address,all,100000000,true)&&count(legendary)==2);
+        auto distinct=all;
+        for(auto& instance:distinct)if(instance.equipment.appearance.equipment.template_index==1&&instance.instance_group.value)
+            instance.instance_group.value=2;
+        auto two=base;assert(!I::ReconcileEquipmentOwnership(two,address,distinct,100000000,true)&&count(two)==2);
+        auto unknown=distinct;
+        for(auto& instance:unknown)instance.instance_group={};
+        auto uncertain=base;assert(!I::ReconcileEquipmentOwnership(uncertain,address,unknown,100000000,true)&&count(uncertain)==2);
+        auto newer=base;newer.inventory.rows.front().apiObservedUs=1300000000;
+        assert(!I::ReconcileEquipmentOwnership(newer,address,all,100000000,true)&&count(newer)==2);
+        auto changed=base;LiveItemEvidence recent;recent.slot=active.slot;recent.slot.equipmentReference=true;recent.slot.count=0;
+        recent.slot.equipmentTemplate=1;recent.slot.position="@equipped/WeaponA2";recent.observedUs=110000000;
+        changed.inventory.liveItems.push_back(recent);
+        changed.displayEquipmentReferences[{"a","Hero"}]=recent.observedUs;
+        assert(!I::ReconcileEquipmentOwnership(changed,address,all,100000000,true)&&count(changed)==2);
+
+        // Real ABI 1.7 ALL provider results use PARTIAL even when every
+        // position is known. Missing optional fields do not change extent.
+        assert(C::CompleteEquipmentPositions(GWL_PARTIAL,all));
+        auto sparse=all;sparse.pop_back();
+        assert(!C::CompleteEquipmentPositions(GWL_PARTIAL,sparse));
+        auto missing=all;
+        for(auto& instance:missing)if(instance.equipment.appearance.equipment.slot==GWL_EQUIP_RELIC)
+            instance.equipment.appearance.equipment.state=GWL_SLOT_UNKNOWN;
+        assert(!C::CompleteEquipmentPositions(GWL_PARTIAL,missing));
+        auto gap=all;
+        for(auto& instance:gap)if(instance.equipment.appearance.equipment.template_index==1)
+            instance.equipment.appearance.equipment.template_index=2;
+        assert(!C::CompleteEquipmentPositions(GWL_PARTIAL,gap));
+        assert(!C::CompleteEquipmentPositions(GWL_UNAVAILABLE,all));
+
+        // Exercise the shared publication with independently classified
+        // Live observations: zero, one and two older API copies must all
+        // produce exactly one shared ordinary instance, not API quantity.
+        const auto livePublish=[&](I::ReadModel v,const auto& receipt){
+            I::ReindexView(v);
+            I::ProjectEquipmentInstanceReferences(v,address,receipt,100000000);
+            // Public definitions, not private API stock, classify the gear.
+            for(auto& e:v.inventory.liveItems)if(e.slot.id==42&&e.slot.equipmentReference){
+                e.rarity="Exotic";e.type="Weapon";e.name="Test item";
+            }
+            I::ReconcileEquipmentOwnership(v,address,receipt,100000000,C::CompleteEquipmentPositions(GWL_PARTIAL,receipt));
+            I::ReindexView(v);return v;
+        };
+        const auto liveCount=[](const I::ReadModel& v){
+            return std::count_if(v.inventory.rows.begin(),v.inventory.rows.end(),[](const Row& r){
+                return r.slot.id==42&&r.slot.physicalLiveEquipment&&r.slot.character=="Hero";
+            });
+        };
+        for(size_t oldCopies=0;oldCopies<=2;++oldCopies){
+            auto input=base;input.inventory.rows.clear();
+            if(oldCopies>0)input.inventory.rows.push_back(active);
+            if(oldCopies>1)input.inventory.rows.push_back(inactive);
+            // Matched or unrelated API records are not the source of the
+            // new base's quantity, provenance or original observation time.
+            const auto projected=livePublish(input,all);
+            assert(count(projected)==1&&liveCount(projected)==1);
+            assert(projected.inventory.rows.size()==1);
+            const auto& owned=projected.inventory.rows.front();
+            assert(owned.captured==100&&owned.apiObservedUs==0&&!owned.slot.equipmentReference&&
+                !owned.slot.equipmentQuantityIncomplete&&owned.slot.equipmentTemplate==1);
+            assert(!UsableLoose(owned.slot,"a","Hero",ItemFlags{},true,-1));
+            LiveItemAdmission selected;selected.equipmentReferences=projected.displayEquipmentReferences;
+            const auto groups=SearchInventory(projected.inventory,{},{}, "",{},{},{},{"42"},0,0,false,true,false,
+                allowed,[](const Row&){return true;},[](const GuildRow&){return true;},[](const WalletRow&){return true;},{},{},selected);
+            assert(groups.size()==1&&groups.front().count==1);
+            assert(!HasUnknownItemQuantity(groups.front(),[](const Slot&){return true;}));
+            const auto groupCounts=InventoryGroupCounts(groups.front(),[](const Slot& x){return GroupPath{x.account,x.character,x.scope};});
+            assert(groupCounts.at({"a","Hero","Equipment"})==1);
+            const auto detail=PrepareSelectedItem(projected.inventory,projected.index.at(42),42,{},false,allowed,selected);
+            assert(detail.personalTotal==1&&!detail.unknownQuantity&&detail.currentQuantity.count(0));
+            const auto sections=PhysicalSections(projected.inventory,{"a","Hero","Equipment"},false,false,selected);
+            size_t tiles=0;
+            for(const auto& section:sections)for(size_t i=0;i<section.cells.size();++i)if(section.ItemAt(i)==42){
+                const auto* equipment=section.EquipmentAt(i);
+                assert(equipment&&equipment->RetrievedQuantity()==1&&!equipment->HasApiQuantity()&&
+                       std::string_view(equipment->QuantitySource())=="Live"&&equipment->observed.size()==2);
+                ++tiles;
+            }
+            assert(tiles==1);
+        }
+        auto noApi=base;noApi.inventory.rows.clear();
+        const auto separate=livePublish(noApi,distinct);
+        assert(count(separate)==2&&liveCount(separate)==2);
+        const auto lowerBound=livePublish(noApi,unknown);
+        assert(count(lowerBound)==1&&liveCount(lowerBound)==1&&lowerBound.inventory.rows.front().slot.equipmentQuantityIncomplete);
+        // One ordinary occupied position and no other possible positions
+        // establishes exactly one item even without an equivalence group.
+        auto singleton=unknown;
+        for(auto& instance:singleton){
+            auto& row=instance.equipment.appearance.equipment;
+            if(row.template_index==1){row.state=GWL_SLOT_EMPTY;row.item_id={};}
+        }
+        const auto singletonProjection=livePublish(noApi,singleton);
+        assert(count(singletonProjection)==1&&liveCount(singletonProjection)==1&&
+            !singletonProjection.inventory.rows.front().slot.equipmentQuantityIncomplete);
+        // Missing relic observations cannot conceal another ordinary weapon.
+        // A category-complete skeleton can therefore retire the excess.
+        const auto partialPositive=livePublish(noApi,missing);
+        assert(count(partialPositive)==1&&liveCount(partialPositive)==1&&!partialPositive.inventory.rows.front().slot.equipmentQuantityIncomplete);
+        const auto categoryOverlap=livePublish(base,missing);
+        assert(count(categoryOverlap)==1&&liveCount(categoryOverlap)==1);
+        // A genuinely unreadable weapon position cannot establish full
+        // weapon membership. The overlap is replaced exactly once by Live.
+        auto missingWeapon=all;
+        for(auto& instance:missingWeapon)if(instance.equipment.appearance.equipment.slot==GWL_EQUIP_WEAPON_A_OFF)
+            instance.equipment.appearance.equipment.state=GWL_SLOT_UNKNOWN;
+        const auto partialOverlap=livePublish(base,missingWeapon);
+        assert(count(partialOverlap)==2&&liveCount(partialOverlap)==1);
+        const auto partialOnly=livePublish(noApi,missingWeapon);
+        assert(count(partialOnly)==1&&liveCount(partialOnly)==1&&partialOnly.inventory.rows.front().slot.equipmentQuantityIncomplete);
+        const auto selectedNewer=livePublish(newer,all);
+        assert(count(selectedNewer)==2&&liveCount(selectedNewer)==0);
+        auto apiEmpty=noApi;apiEmpty.inventory.states.push_back({"a","Equipment","Hero","Ready",1300,1300,false,false,1300000000});
+        assert(count(livePublish(apiEmpty,all))==0); // preferred API empty scope
+        apiEmpty.inventory.states.front().apiObservedUs=1299999999;
+        assert(count(livePublish(apiEmpty,all))==1); // exactly below the shared 20min boundary
+        // Complete membership is authoritative on a move to bags; no
+        // invented replacement for tools, standalone stacks or another owner.
+        auto emptyAll=all;
+        for(auto& instance:emptyAll){
+            auto& row=instance.equipment.appearance.equipment;
+            row.state=GWL_SLOT_EMPTY;row.item_id={};instance.instance_group={};
+        }
+        auto moved=base;auto inBag=active;inBag.slot.scope="Bags";inBag.slot.position="0/0";
+        moved.inventory.rows.push_back(inBag);
+        const auto afterMove=livePublish(moved,emptyAll);
+        assert(count(afterMove)==0&&liveCount(afterMove)==0);
+        assert(std::any_of(afterMove.inventory.rows.begin(),afterMove.inventory.rows.end(),[](const Row& r){return r.slot.id==42&&r.slot.scope=="Bags";}));
+        assert(std::any_of(afterMove.inventory.rows.begin(),afterMove.inventory.rows.end(),[](const Row& r){return r.slot.id==43&&r.slot.count==1;}));
+        assert(std::any_of(afterMove.inventory.rows.begin(),afterMove.inventory.rows.end(),[](const Row& r){return r.slot.id==55&&r.slot.count==6;}));
+        const auto armoryProjection=livePublish(legendary,all);
+        assert(liveCount(armoryProjection)==0);
+        auto wrongIdentity=noApi;wrongIdentity.blockedCredentials.insert("a");
+        assert(liveCount(livePublish(wrongIdentity,all))==0);
     }
     return 0;
 }

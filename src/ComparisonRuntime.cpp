@@ -63,6 +63,21 @@ AlterEgo::BuildComparison Calculate(
         const auto info = AlterEgo::GW2API::GetItemInfo(id);
         return info&&!info->name.empty()?info->name:numberLabel(id);
     };
+    namespace Effects=AlterEgo::Composable::Semantics;
+    const auto compareUpgrades=[](const Effects::Summary& expected,const Effects::Summary& observed,const std::string& kind){
+        return Effects::CompareUpgradeEffects(expected,observed,[&](uint32_t id){
+            const auto item=GW2API::GetItemInfo(id);
+            return Effects::UpgradeEffectKey(id,item.get(),kind);
+        });
+    };
+    const auto compareUpgradeIds=[&](const std::vector<uint32_t>& expected,const std::vector<uint32_t>& observed,
+                                     bool complete,const std::string& kind){
+        return compareUpgrades(Effects::UpgradeIds(expected,true),Effects::UpgradeIds(observed,complete),kind);
+    };
+    const auto upgradeVerdict=[](Effects::Verdict verdict){
+        return verdict==Effects::Verdict::Match?BuildComparison::Verdict::Match:
+            verdict==Effects::Verdict::Mismatch?BuildComparison::Verdict::Different:BuildComparison::Verdict::Unverified;
+    };
     auto addId = [&](const std::string& group, const std::string& field,
                      uint32_t a, uint32_t b, const std::function<std::string(uint32_t)>& display) {
         result.Add(group, field, idKey(a), idKey(b), display(a), display(b));
@@ -270,16 +285,26 @@ AlterEgo::BuildComparison Calculate(
             // Rune and sigil placement is preserved in gear, but their
             // functional comparison is aggregated by type and weapon set.
             if (slot.rfind("Weapon", 0) == 0 || AlterEgo::EquipmentChoice::IsAquaticWeaponSlot(slot)) {
-                if (!gs.weapon_type.empty()) {
-                    const auto info = AlterEgo::GW2API::GetItemInfo(eq->id);
+                // Legacy/imported gear can record an exact weapon and selected
+                // stats without a separate type label. Resolve the functional
+                // type from its own definition, regardless of rarity.
+                auto savedType=gs.weapon_type;
+                if(savedType.empty()&&gs.item_id){
+                    const auto definition=GW2API::GetItemInfo(gs.item_id);
+                    if(definition)savedType=EquipmentChoice::VerifiedWeaponType(gs.item_id,*definition);
+                }
+                if (!savedType.empty()) {
+                    const auto info = GW2API::GetItemInfo(eq->id);
                     if (info && info->details.contains("type") &&
                         info->details["type"].is_string()) {
-                        auto liveType = info->details["type"].get<std::string>();
+                        const auto liveType=info->details["type"].get<std::string>();
                         result.Add(group("Weapon types"), slot,
-                                   EquipmentChoice::CanonicalWeaponType(gs.weapon_type),
+                                   EquipmentChoice::CanonicalWeaponType(savedType),
                                    EquipmentChoice::CanonicalWeaponType(liveType),
-                                   gs.weapon_type, liveType);
-                    } else result.AddUnverified(group("Weapon types"),slot,gs.weapon_type,"Metadata unavailable");
+                                   savedType, liveType);
+                    } else result.AddUnverified(group("Weapon types"),slot,savedType,"Metadata unavailable");
+                }else if(gs.item_id&&!compareExactItems){
+                    result.AddUnverified(group("Weapon types"),slot,"Recorded weapon","Required type metadata unavailable");
                 }
             }
         }
@@ -320,7 +345,7 @@ AlterEgo::BuildComparison Calculate(
             const auto expected = AlterEgo::Composable::Semantics::Runes(savedRunes,savedEmptyRunes);
             auto observed = AlterEgo::Composable::Semantics::Runes(liveRunes,observedEmptyRunes);
             if(!incompleteRunes.empty())observed.known=false;
-            const auto verdict = AlterEgo::Composable::Semantics::Compare(expected, observed);
+            const auto verdict = compareUpgrades(expected, observed,"Rune");
             auto label = [](const AlterEgo::Composable::Semantics::Summary& summary) {
                 std::string str;
                 for (const auto& [id, count] : summary.counts) {
@@ -332,7 +357,7 @@ AlterEgo::BuildComparison Calculate(
             if ((sharedRune&&savedArmorPieces < 6) ||
                 verdict == AlterEgo::Composable::Semantics::Verdict::Unverified)
                 result.AddUnverified("Runes", "Types / counts",
-                    label(expected) + " (incomplete requirement)", label(observed));
+                    label(expected) + (!expected.known||(sharedRune&&savedArmorPieces<6)?" (incomplete requirement)":""), label(observed));
             else result.AddVerdict("Runes","Types / counts",verdict==AlterEgo::Composable::Semantics::Verdict::Match?AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Different,label(expected),label(observed));
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,gearLinks(savedRunes,{"rune_id"}),gearLinks(liveRunes,{"rune_id"}));
         }
@@ -397,7 +422,7 @@ AlterEgo::BuildComparison Calculate(
                     }
                     return str.empty() ? std::string("(none)") : str;
                 };
-                const auto verdict = AlterEgo::Composable::Semantics::Compare(expected, observed);
+                const auto verdict = compareUpgrades(expected, observed,"Sigil");
                 if (unknownSigilIdentity || missingLiveSigilData ||
                     verdict == AlterEgo::Composable::Semantics::Verdict::Unverified)
                     result.AddUnverified("Sigils", EquipmentChoice::TerrestrialWeaponSetLabel(set), label(expected), label(observed));
@@ -430,9 +455,12 @@ AlterEgo::BuildComparison Calculate(
                     const auto e=AlterEgo::Composable::Semantics::Runes(expected,underwaterSavedEmpty);
                     auto a=AlterEgo::Composable::Semantics::Runes(actual,underwaterEmpty);
                     if(std::any_of(incompleteRunes.begin(),incompleteRunes.end(),[](const auto& slot){return slot!="Helm";}))a.known=false;
-                    const auto verdict=AlterEgo::Composable::Semantics::Compare(e,a);
-                    if(verdict==AlterEgo::Composable::Semantics::Verdict::Unverified)
-                        addId("Aquatic","Breather rune",g.rune_id,observed->upgrades[0],itemName);
+                    const auto verdict=compareUpgrades(e,a,"Rune");
+                    if(verdict==Effects::Verdict::Unverified){
+                        const auto id=observed->upgrades[0];
+                        result.AddVerdict("Aquatic","Breather rune",upgradeVerdict(compareUpgradeIds({g.rune_id},{id},true,"Rune")),itemName(g.rune_id),itemName(id));
+                        result.SetLastRowLinks(AlterEgo::LINK_ITEM,{g.rune_id},{id});
+                    }
                     else {
                         const auto label=[](const auto& summary){
                             std::string text;for(const auto& [key,count]:summary.counts){if(!text.empty())text+=", ";text+=std::to_string(count)+" x "+key;}return text;
@@ -461,7 +489,7 @@ AlterEgo::BuildComparison Calculate(
             const auto field=AlterEgo::CanonicalComparisonSlot(slot)+" sigils";
             if((!g.sigil.empty()&&!g.sigil_id)||(!g.sigil2.empty()&&!g.sigil2_id)||!observedKnown)
                 result.AddUnverified("Aquatic",field,label(expected),observedKnown&&observed.empty()?"(empty)":label(observed));
-            else result.AddVerdict("Aquatic",field,expected==observed?AlterEgo::BuildComparison::Verdict::Match:AlterEgo::BuildComparison::Verdict::Different,label(expected),observed.empty()?"(empty)":label(observed));
+            else result.AddVerdict("Aquatic",field,upgradeVerdict(compareUpgradeIds(expected,observed,observedKnown,"Sigil")),label(expected),observed.empty()?"(empty)":label(observed));
             result.SetLastRowLinks(AlterEgo::LINK_ITEM,expected,observed);
         }
 

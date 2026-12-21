@@ -18,7 +18,7 @@ inline constexpr int64_t SpecializationDebounceSeconds=8;
 // Live observation policy belongs to the same refresh decision engine as
 // ArenaNet. These intervals are monotonic attempt pacing, not API clocks.
 enum class LiveReadScope { ActiveBuild, ActiveEquipment, InactiveBuild, InactiveEquipment,
-    Inventory, SharedInventory, Wallet, Bank, Materials, Vault, PetCollection, SecondaryCollections, Clears };
+    Inventory, SharedInventory, Wallet, Bank, Materials, Vault, PetCollection, SecondaryCollections, Clears, Armory };
 inline constexpr int64_t LiveConfigurationSeconds=5, LiveInventorySeconds=10,
     LiveStorageSeconds=15, LivePetCollectionSeconds=30;
 inline constexpr auto LiveBusyRetry=std::chrono::seconds(1);
@@ -30,7 +30,7 @@ inline constexpr int64_t LiveReadSeconds(LiveReadScope scope){
     switch(scope){
     case LiveReadScope::ActiveBuild:case LiveReadScope::ActiveEquipment:return LiveConfigurationSeconds;
     case LiveReadScope::Inventory:case LiveReadScope::SharedInventory:case LiveReadScope::Wallet:return LiveInventorySeconds;
-    case LiveReadScope::Bank:case LiveReadScope::Materials:case LiveReadScope::Vault:case LiveReadScope::Clears:return LiveStorageSeconds;
+    case LiveReadScope::Bank:case LiveReadScope::Materials:case LiveReadScope::Vault:case LiveReadScope::Clears:case LiveReadScope::Armory:return LiveStorageSeconds;
     case LiveReadScope::PetCollection:return LivePetCollectionSeconds;
     case LiveReadScope::InactiveBuild:case LiveReadScope::InactiveEquipment:case LiveReadScope::SecondaryCollections:return 0;
     }
@@ -104,7 +104,13 @@ inline bool SharedActivityStorage(const std::string& scope){
 struct BalanceDemand {
     std::set<uint32_t> currencies,materials;
 };
-enum class StorageUse { Inventory, Capacity, UsableStock };
+enum class StorageUse { Inventory, Capacity, UsableStock, BrowseOwnership, BrowseBinding };
+inline constexpr bool BrowsingStorage(StorageUse use){
+    return use==StorageUse::BrowseOwnership||use==StorageUse::BrowseBinding;
+}
+inline constexpr StorageUse InventoryBrowseUse(bool bindingRequired){
+    return bindingRequired?StorageUse::BrowseBinding:StorageUse::BrowseOwnership;
+}
 inline bool ActivityInventoryScope(const std::string& scope){
     using namespace ScopeName;
     return scope==Bags||scope==Equipment||SharedActivityStorage(scope);
@@ -123,7 +129,7 @@ inline bool WalletDemand(const std::string& scope,bool includeWallet){
 // API batch. A character facet never requests account-wide storage.
 inline bool LiveStorageDemand(const std::string& requested,const std::string& scope,bool characterRestricted){
     using namespace ScopeName;
-    if(scope!=Bags&&scope!=Bank&&scope!=Shared&&scope!=Materials)return false;
+    if(scope!=Bags&&scope!=Bank&&scope!=Shared&&scope!=Materials&&scope!=Armory)return false;
     if(scope==Materials&&requested==StatisticsDemand)return false;
     if(characterRestricted&&scope!=Bags)return false;
     return requested.empty()||requested=="Items"||requested==scope||requested==StatisticsDemand;

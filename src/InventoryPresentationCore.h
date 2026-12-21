@@ -4,6 +4,7 @@
 #include "AcquisitionGraph.h"
 #include "RefreshStatusCore.h"
 #include "InventorySource.h"
+#include "InventoryPublicationCore.h"
 #include "LiveWalletPolicy.h"
 #include "CharacterOrderCore.h"
 #include <string_view>
@@ -68,7 +69,7 @@ std::vector<PreparedCharacterLocations> PrepareLocationGroups(const std::vector<
         PreparedCharacterLocations next;
         next.rows.reserve(group.indices.size());
         for(auto i:group.indices)next.rows.push_back(ordered[i]);
-        if(next.rows.size()>1){
+        if(!next.rows.empty()){
             next.summary=summarize(next.rows);
             std::vector<std::pair<uint32_t,size_t>> bagKeys;
             bagKeys.reserve(next.rows.size());
@@ -106,17 +107,18 @@ struct SelectedItemProjection {
     }
     bool IsLive(const Projection& source,size_t i)const{return i>=source.rows.size();}
     bool UnknownAt(const Projection& source,size_t i)const{
-        return IsLive(source,i)&&!LiveQuantityKnown(RowAt(source,i).slot);
+        return RowAt(source,i).slot.armoryQuantityUnknown||(IsLive(source,i)&&!LiveQuantityKnown(RowAt(source,i).slot));
     }
     // Configuration locations are usage evidence, not an additional stack.
     // Keep UnknownAt for true unknown ownership and quantity calculations.
     bool UsageOnlyAt(const Projection& source,size_t i)const{
-        return IsLive(source,i)&&LiveUsageOnly(RowAt(source,i).slot);
+        const auto& row=RowAt(source,i);
+        return SelectedLegendaryEffect(row)||row.slot.armoryReference||(IsLive(source,i)&&LiveUsageOnly(row.slot));
     }
     struct LocationAmount {
         bool hasQuantity=false,unknown=false;
         int64_t quantity=0;
-        size_t usageLocations=0;
+        size_t usageLocations=0,otherLocations=0;
     };
     LocationAmount LocationAmounts(const Projection& source,const std::vector<size_t>& rows)const{
         LocationAmount amount;
@@ -124,6 +126,7 @@ struct SelectedItemProjection {
             if(UsageOnlyAt(source,i)){++amount.usageLocations;continue;}
             const auto& s=RowAt(source,i).slot;
             if(s.equipmentTemplate&&corroborated.count(i))++amount.usageLocations;
+            else if(!CharacterStorageStack(s))++amount.otherLocations;
             amount.hasQuantity=true;
             if(UnknownAt(source,i))amount.unknown=true;
             else amount.quantity+=RowAt(source,i).slot.count;
@@ -137,20 +140,24 @@ struct SelectedItemProjection {
 template<class Allowed>
 SelectedItemProjection PrepareSelectedItem(const Projection& source,
     const std::vector<size_t>& ordered,uint32_t item,const std::set<std::string>& guilds,
-    bool guildEligible,Allowed allowed,const LiveItemAdmission& admission={}){
+    bool guildEligible,Allowed allowed,const LiveItemAdmission& admission={},const InventoryDisplaySelection* selected=nullptr){
     SelectedItemProjection out;
-    const InventoryDisplaySelection display(source,admission);
+    std::optional<InventoryDisplaySelection> local;
+    if(!selected){local.emplace(source,admission);selected=&*local;}
+    const auto& display=*selected;
     std::vector<size_t> rows;
     rows.reserve(ordered.size());
     for(auto idx:ordered){
         const auto& slot=source.rows[idx].slot;
         if(!allowed(slot.account)||display.Replaced(source.rows[idx]))continue;
         rows.push_back(idx);
+        if(PhysicalLiveQuantity(slot))out.currentQuantity.insert(idx);
+        if(QuantityIncomplete(slot))out.unknownQuantity=true;
         const auto* match=display.Corroboration(source.rows[idx]);
         if(match){
             out.corroborated.insert(idx);
             if(admission.Retained(*match))out.retainedLive.insert(idx);
-            else if(slot.physicalLiveSocket||LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);
+            else if(PhysicalLiveQuantity(slot)||LiveQuantityKnown(match->slot))out.currentQuantity.insert(idx);
         }
         auto effective=match?BindingOverride(slot,match->slot):admission.EquipmentBindingFor(slot);
         if(effective||(match&&match->slot.equipmentReference)){
@@ -164,12 +171,12 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         }
         out.personalTotal+=slot.count;
         if(InstalledObservation(slot))out.observedTotal+=slot.count;
-        if(!slot.character.empty())out.loadTargets[{slot.account,slot.character}]+=slot.count;
+        if(!slot.character.empty()&&!slot.armoryReference&&!SelectedLegendaryEffect(source.rows[idx]))out.loadTargets[{slot.account,slot.character}]+=slot.count;
     }
     for(const auto& row:source.liveItems){
         const auto& slot=row.slot;
         if(slot.id!=item||!allowed(slot.account)||!admission.Matches(row)||
-           !display.DisplayLive(row)||!LiveDisplayItem(slot))continue;
+           !display.DisplayLive(row)||(!LiveDisplayItem(slot)&&!slot.liveQuantityZero))continue;
         Row visual;
         visual.slot=slot;visual.name=row.name;visual.rarity=row.rarity;visual.type=row.type;visual.chat=row.chat;
         visual.subtype=row.subtype;visual.armorWeight=row.armorWeight;
@@ -182,7 +189,7 @@ SelectedItemProjection PrepareSelectedItem(const Projection& source,
         }
     }
     for(const auto& row:out.liveRows){
-        if(LiveOwnershipUnknown(row.slot,out.personalTotal))out.unknownQuantity=true;
+        if(DisplayOwnershipUnknown(row,out.personalTotal))out.unknownQuantity=true;
     }
     // Preserve the existing caller's configured account/character order.
     // The shared location grouper joins new Live coordinates into those
@@ -250,7 +257,11 @@ struct InventoryPresentationState {
     std::shared_ptr<const NativeAccounts::InventorySource::ReadModel> source;
     InventorySearchKey prevKey;
     LiveItemAdmission liveAdmission;
-    NativeAccounts::InventorySource::LiveStockSelection liveStock;
+    // One selected item publication for search, physical cells, detail and
+    // freshness; its pointers borrow the immutable source above.
+    std::optional<InventoryDisplaySelection> displaySelection;
+    using ScopeObservations=std::map<NativeAccounts::InventorySource::ScopeKey,NativeAccounts::InventorySource::StorageFreshnessSummary>;
+    RefreshStatus::SampleCache<int64_t,ScopeObservations> freshnessObservations;
     // One effective row per currency, borrowed by all dependent views.
     // Rebuilt on source or receipt changes, never by copying item storage.
     std::map<std::string,int64_t> walletReceipts;
@@ -301,6 +312,9 @@ class InventoryPagePresentation {
     std::optional<InventoryPresentationState> state_;
 public:
     void Reset(){state_.reset();}
+    InventoryPresentationState* Current(const std::string& account){
+        return state_&&state_->accountScope==account&&state_->displaySelection&&state_->walletRowsInitialized?&*state_:nullptr;
+    }
     InventoryPresentationState& Get(const std::shared_ptr<const NativeAccounts::InventorySource::ReadModel>& source,
                                     int mode,const std::string& account){
         if(!state_||state_->source!=source||state_->mode!=mode||state_->accountScope!=account){

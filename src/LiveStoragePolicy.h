@@ -9,7 +9,7 @@ namespace AlterEgo::NativeInventory::LiveStorage {
 // Canonical positions are zero-based: flat bank/shared rows use container 0;
 // bag container rows use container 0 and position=bag index; bag contents
 // use container=bag index and position=slot index.
-enum class Domain { Bags, Bank, Shared, Materials };
+enum class Domain { Bags, Bank, Shared, Materials, Armory };
 struct Extent {
     uint32_t flatSlots=0;
     // nullopt: known bag position, capacity/occupancy extent unknown;
@@ -27,6 +27,7 @@ inline const char* Scope(Domain d){
     case Domain::Bank:return "Bank";
     case Domain::Shared:return "Shared inventory";
     case Domain::Materials:return "Materials";
+    case Domain::Armory:return "Legendary Armory";
     }
     return "";
 }
@@ -36,7 +37,7 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
     const std::vector<GWL_ItemRow>& wire){
     const bool bags=domain==Domain::Bags;
     const auto scope=Scope(domain);
-    if(domain==Domain::Materials||!*scope||account.empty()||(bags?character.empty():!character.empty())||
+    if((domain==Domain::Materials||domain==Domain::Armory)||!*scope||account.empty()||(bags?character.empty():!character.empty())||
        !gwl_contract::successful_read(status)||wire.size()>GWL_MAX_ITEMS)return {};
     if((bags&&extent.flatSlots)||(!bags&&!extent.bags.empty())||
        extent.flatSlots>GWL_MAX_ITEMS||extent.bags.size()>GWL_MAX_ITEMS)return {};
@@ -87,9 +88,8 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
         slot.position=bags?std::to_string(row.container)+"/"+std::to_string(row.position):std::to_string(row.position);
         if(row.state==GWL_SLOT_OCCUPIED){
             if(!Known(row.item_id))continue;
-            if(Known(row.quantity)&&!row.quantity.value)return {};
             slot.id=row.item_id.value;
-            if(Known(row.quantity))slot.count=row.quantity.value;
+            if(Known(row.quantity)){slot.count=row.quantity.value;slot.liveQuantityZero=row.quantity.value==0;}
             // Quantity is independent of the fully observed coordinate.
         }
         // No binding, stat, charge, socket or instance identity is available
@@ -110,7 +110,7 @@ inline std::optional<Admission> Qualify(Domain domain,const std::string& account
 // storage extent. Capacity is required only to establish full bag coverage.
 inline std::optional<Admission> QualifyReply(Domain domain,const std::string& account,
     const std::string& character,GWL_Status status,const std::vector<GWL_ItemRow>& rows){
-    if(domain==Domain::Materials||!gwl_contract::successful_read(status)||rows.empty()||rows.size()>GWL_MAX_ITEMS)return {};
+    if((domain==Domain::Materials||domain==Domain::Armory)||!gwl_contract::successful_read(status)||rows.empty()||rows.size()>GWL_MAX_ITEMS)return {};
     const bool complete=status==GWL_OK;
     Extent extent;extent.complete=complete;
     std::vector<GWL_ItemRow> wire=rows;
@@ -175,20 +175,21 @@ inline std::optional<Admission> QualifyBoundReply(Domain domain,const std::strin
     }
     return result;
 }
-inline constexpr Domain Domains[]={Domain::Bags,Domain::Bank,Domain::Shared,Domain::Materials};
+inline constexpr Domain Domains[]={Domain::Bags,Domain::Bank,Domain::Shared,Domain::Materials,Domain::Armory};
 inline constexpr uint64_t Capability(Domain domain){
     return domain==Domain::Bags?GWL_CAP_INVENTORY:domain==Domain::Bank?GWL_CAP_BANK:
-        domain==Domain::Shared?GWL_CAP_SHARED_INVENTORY:domain==Domain::Materials?GWL_CAP_MATERIALS:0;
+        domain==Domain::Shared?GWL_CAP_SHARED_INVENTORY:domain==Domain::Materials?GWL_CAP_MATERIALS:domain==Domain::Armory?GWL_CAP_LEGENDARY_ARMORY:0;
 }
-using PublishedReceipts=std::array<LiveDemand::Receipt,4>;
+using PublishedReceipts=std::array<LiveDemand::Receipt,std::size(Domains)>;
 struct Cadences {
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Inventory> bags;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Bank> bank;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::SharedInventory> shared;
     LiveDemand::Cadence<RefreshEngine::LiveReadScope::Materials> materials;
+    LiveDemand::Cadence<RefreshEngine::LiveReadScope::Armory> armory;
     using Clock=std::chrono::steady_clock;
     PublishedReceipts Receipts()const{
-        return {bags.PublishedReceipt(),bank.PublishedReceipt(),shared.PublishedReceipt(),materials.PublishedReceipt()};
+        return {bags.PublishedReceipt(),bank.PublishedReceipt(),shared.PublishedReceipt(),materials.PublishedReceipt(),armory.PublishedReceipt()};
     }
     uint64_t ObserveDemand(Domain domain,const GWL_Context& context,uint64_t frame){
         switch(domain){
@@ -196,6 +197,7 @@ struct Cadences {
         case Domain::Bank:return bank.ObserveDemand(context,frame);
         case Domain::Shared:return shared.ObserveDemand(context,frame);
         case Domain::Materials:return materials.ObserveDemand(context,frame);
+        case Domain::Armory:return armory.ObserveDemand(context,frame);
         }
         return 0;
     }
@@ -205,12 +207,13 @@ struct Cadences {
         case Domain::Bank:return bank.DemandCurrent(context,ticket);
         case Domain::Shared:return shared.DemandCurrent(context,ticket);
         case Domain::Materials:return materials.DemandCurrent(context,ticket);
+        case Domain::Armory:return armory.DemandCurrent(context,ticket);
         }
         return false;
     }
     void RetireUnseen(uint64_t frame){
         bags.RetireUnseen(frame);bank.RetireUnseen(frame);
-        shared.RetireUnseen(frame);materials.RetireUnseen(frame);
+        shared.RetireUnseen(frame);materials.RetireUnseen(frame);armory.RetireUnseen(frame);
     }
     bool Due(Domain domain,const GWL_Context& context,bool manual,Clock::time_point now)const{
         switch(domain){
@@ -218,6 +221,7 @@ struct Cadences {
         case Domain::Bank:return bank.Due(context,manual,now);
         case Domain::Shared:return shared.Due(context,manual,now);
         case Domain::Materials:return materials.Due(context,manual,now);
+        case Domain::Armory:return armory.Due(context,manual,now);
         }
         return false;
     }
@@ -227,6 +231,7 @@ struct Cadences {
         case Domain::Bank:bank.Accepted(context,stamp,received,completeRows);break;
         case Domain::Shared:shared.Accepted(context,stamp,received,completeRows);break;
         case Domain::Materials:materials.Accepted(context,stamp,received);break;
+        case Domain::Armory:armory.Accepted(context,stamp,received);break;
         }
     }
     std::optional<int64_t> CurrentStamp(Domain domain,const GWL_Context& context,Clock::time_point now)const{
@@ -235,6 +240,7 @@ struct Cadences {
         case Domain::Bank:return bank.CurrentStamp(context,now);
         case Domain::Shared:return shared.CurrentStamp(context,now);
         case Domain::Materials:return materials.CurrentStamp(context,now);
+        case Domain::Armory:return armory.CurrentStamp(context,now);
         }
         return {};
     }
@@ -244,6 +250,7 @@ struct Cadences {
         case Domain::Bank:return bank.CurrentCompleteRows(context,now);
         case Domain::Shared:return shared.CurrentCompleteRows(context,now);
         case Domain::Materials:return 0; // semantic catalogue coverage is a separate contract
+        case Domain::Armory:return 0; // semantic Armory coverage is a separate contract
         }
         return 0;
     }
@@ -257,6 +264,7 @@ struct Cadences {
         case Domain::Bank:return bank.Deferred(context,now);
         case Domain::Shared:return shared.Deferred(context,now);
         case Domain::Materials:return materials.Deferred(context,now);
+        case Domain::Armory:return armory.Deferred(context,now);
         }
         
     }
@@ -266,6 +274,7 @@ struct Cadences {
         case Domain::Bank:return bank.Demanded(context);
         case Domain::Shared:return shared.Demanded(context);
         case Domain::Materials:return materials.Demanded(context);
+        case Domain::Armory:return armory.Demanded(context);
         }
         return false;
     }
@@ -275,6 +284,7 @@ struct Cadences {
         case Domain::Bank:return bank.DemandOverdue(context,now);
         case Domain::Shared:return shared.DemandOverdue(context,now);
         case Domain::Materials:return materials.DemandOverdue(context,now);
+        case Domain::Armory:return armory.DemandOverdue(context,now);
         }
         return false;
     }
@@ -284,6 +294,7 @@ struct Cadences {
         case Domain::Bank:return bank.Claim(context,manual,now);
         case Domain::Shared:return shared.Claim(context,manual,now);
         case Domain::Materials:return materials.Claim(context,manual,now);
+        case Domain::Armory:return armory.Claim(context,manual,now);
         }
         return false;
     }

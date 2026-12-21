@@ -172,6 +172,7 @@ static AlterEgo::StatisticsView::Prepared PrepareStatistics(
                 const auto stamp=capacityStamp(account.id,scope,{});
                 if(stamp<=0||stamp>now)continue;
                 if(std::string(scope)=="Legendary Armory"){
+                    if(inventory->inventory.selectedArmory.count(account.id)&&!I::ArmoryCoverageStamp(*inventory,account.id))continue;
                     const auto entries=armory.find(account.id);
                     int64_t types=0,copies=0;bool valid=true;
                     if(entries!=armory.end())for(const auto& [id,count]:entries->second){
@@ -423,8 +424,9 @@ void Render(uint64_t visit,const std::string& selectedAccount,bool autoOnSpec,
          },ProfessionCharacterEntryReserve(compact,true)});
     else g_StatisticsPage.mosaic.Leave();
     ImGui::EndChild();
-    // Footer status is sampled, but the Live demand lease follows actual frames.
-    if(statisticsVisible)I::ObserveVisibleLiveDemand(selectedAccount,RefreshEngine::StatisticsDemand);
+    // Live demand and dispatch follow actual visible frames, independently of
+    // the character, account and collection API workers below.
+    if(statisticsVisible)I::PollVisibleLiveDemand(selectedAccount,RefreshEngine::StatisticsDemand);
     const bool collectionVisible=statisticsVisible&&g_StatisticsLayout.Visible(11)&&g_StatisticsLayout.Expanded(11);
     auto& collectionVisit=g_StatisticsPage.collectionVisit;
     auto& collectionRun=g_StatisticsPage.collectionRun;

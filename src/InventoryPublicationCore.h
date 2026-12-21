@@ -1,5 +1,8 @@
 #pragma once
 #include "InventorySource.h"
+#include "LiveArmoryPublication.h"
+#include "InventorySearchCore.h"
+#include "LiveWalletPolicy.h"
 #include "CharacterActivity.h"
 #include "LiveConfiguration.h"
 #include "LiveConfigurationPersistence.h"
@@ -25,6 +28,7 @@ inline NativeInventory::LiveItemAdmission PublishedItemAdmission(const ReadModel
        !CurrentPublishedIdentity(v,address))return {};
     LiveItemAdmission admission;
     for(const auto domain:LiveStorage::Domains){
+        if(domain==LiveStorage::Domain::Armory)continue; // semantic ownership is selected independently
         if(!(permitted&LiveStorage::Capability(domain)))continue;
         const auto& receipt=v.liveStorageReceipts[static_cast<size_t>(domain)];
         if(const auto stamp=receipt.CurrentStamp(context,now)){
@@ -108,7 +112,9 @@ inline void RetainStorageDetails(ReadModel& next,const ReadModel& previous){
 }
 inline void ProjectStorageDetails(NativeInventory::LiveItemEvidence& row,int64_t login){
     auto& s=row.slot;
-    if(RefreshEngine::PreferInGame(row.priorCountUs,row.apiUs)&&row.priorCountUs/1000000>=login)s.count=row.priorCount;
+    if(!NativeInventory::LiveQuantityKnown(s)&&RefreshEngine::PreferInGame(row.priorCountUs,row.apiUs)&&row.priorCountUs/1000000>=login){
+        s.count=row.priorCount;s.liveQuantityZero=row.priorCount==0&&NativeInventory::LivePositionScope(s);
+    }
     if(!row.priorDetails)return;
     const auto& prior=*row.priorDetails;
     auto facts=s.liveBinding.value_or(ItemBinding::Facts{});
@@ -161,14 +167,38 @@ inline void RemoveLiveConflicts(ReadModel& v){
     for(auto& state:v.inventory.states)state.liveConflict=state.liveConflictScoped=false;
 }
 
-// A provider subset covers only explicitly requested semantic keys. Empty
-// requirements here mean the caller needs the whole endpoint.
+// A provider subset covers requested semantic keys. Empty non-browsing
+// requirements retain the existing whole-endpoint contract.
 inline std::optional<int64_t> BalanceCoverage(const ReadModel& view,const std::string& account,
-    const std::string& scope,const RefreshEngine::BalanceDemand& demand,int64_t now){
-    if(view.inventory.privateReadFailed||view.blockedCredentials.count(account))return {};
+    const std::string& scope,const RefreshEngine::BalanceDemand& demand,int64_t now,
+    RefreshEngine::StorageUse use=RefreshEngine::StorageUse::Inventory){
+    // An ordinary browse asks for the known balance keys, not an attestation
+    // of all possible endpoint membership. Keep every recorded key (even
+    // zero), and retain genuinely unobserved API-only keys as demand.
+    if(view.operational)return BalanceCoverage(*view.operational,account,scope,demand,now,use);
+    if(view.inventory.privateReadFailed||view.blockedCredentials.count(account)||
+       (scope!="Wallet"&&scope!="Materials"))return {};
     const bool wallet=scope=="Wallet";
     auto remaining=wallet?demand.currencies:demand.materials;
-    if(remaining.empty())return {};
+    const auto complete=wallet?NativeInventory::LiveWallet::CompleteStamp(view.inventory,account):0;
+    if(remaining.empty()&&(RefreshEngine::BrowsingStorage(use)||complete>0)){
+        if(wallet){
+            for(const auto& row:view.inventory.wallet)
+                if(row.account==account&&row.id)remaining.insert(row.id);
+        }else{
+            const auto add=[&](const auto& rows){
+                for(const auto& row:rows)
+                    if(row.slot.account==account&&row.slot.scope==scope&&row.slot.id)
+                        remaining.insert(row.slot.id);
+            };
+            add(view.inventory.liveItems);add(view.inventory.rows);add(view.inventory.nonStock);
+        }
+    }
+    const auto completeSeconds=complete/RefreshEngine::MicrosPerSecond;
+    const auto walletScope=view.scopes.find({account,"Wallet",{}});
+    const auto apiUs=walletScope==view.scopes.end()?0:walletScope->second.apiObservedUs;
+    const bool completeFresh=RefreshEngine::InGameFresh(completeSeconds,now)&&RefreshEngine::PreferInGame(complete,apiUs);
+    if(remaining.empty())return completeFresh?std::optional<int64_t>(completeSeconds):std::nullopt;
     int64_t oldest=now;
     const auto observe=[&](uint32_t id,int64_t stamp){
         const auto seconds=stamp/RefreshEngine::MicrosPerSecond;
@@ -177,10 +207,20 @@ inline std::optional<int64_t> BalanceCoverage(const ReadModel& view,const std::s
     };
     if(wallet){
         for(const auto& row:view.inventory.wallet)
-            if(row.account==account&&row.source==NativeInventory::WalletEvidence::Live)observe(row.id,row.observedUs);
+            if(row.account==account&&row.source==NativeInventory::WalletEvidence::Live){
+                const auto selected=NativeInventory::LiveWallet::DisplayRow(row,false);
+                if(selected&&selected->source==NativeInventory::WalletEvidence::Live)observe(row.id,row.observedUs);
+            }
     }else if(scope=="Materials"){
         for(const auto& row:view.inventory.liveItems)
-            if(row.slot.account==account&&row.slot.scope==scope)observe(row.slot.id,row.observedUs);
+            if(row.slot.account==account&&row.slot.scope==scope&&
+               RefreshEngine::PreferInGame(row.observedUs,row.apiUs))observe(row.slot.id,row.observedUs);
+    }
+    if(completeFresh){
+        for(auto it=remaining.begin();it!=remaining.end();){
+            if(gwl_contract::regular_wallet_currency(*it)){it=remaining.erase(it);oldest=std::min(oldest,completeSeconds);}
+            else ++it;
+        }
     }
     return remaining.empty()?std::optional<int64_t>(oldest):std::nullopt;
 }
@@ -192,20 +232,42 @@ enum StorageApiField : uint64_t {
     StoragePhysical=16
 };
 inline constexpr uint64_t InventoryFields=StoragePositions|StorageQuantities|StorageBinding|StorageInstanceDetails;
+inline constexpr uint64_t StorageRequiredFields(RefreshEngine::StorageUse use){
+    using U=RefreshEngine::StorageUse;
+    switch(use){
+        case U::Capacity:return StoragePositions;
+        case U::BrowseOwnership:return StoragePositions;
+        case U::BrowseBinding:return StoragePositions|StorageBinding;
+        default:return InventoryFields;
+    }
+}
 struct StorageDemand {
     uint64_t remainder=0;
     // Qualify in the receipt's native units. Whole seconds are presentation
     // and activity provenance only, never a second admission condition.
     int64_t observedUs=0;
+    uint64_t qualifiedFields=0; // independently measured, not merely unrequested
     int64_t ObservedSeconds()const{return observedUs/1000000;}
     std::optional<int64_t> Covered()const{
         if(remainder||observedUs<=0)return {};
+        return ObservedSeconds();
+    }
+    // Quantity/position ownership can stand alone. Binding, socket and
+    // instance detail remainders must not make that evidence API-owned.
+    std::optional<int64_t> OwnershipCovered()const{
+        constexpr auto ownership=StoragePositions|StorageQuantities;
+        if((qualifiedFields&ownership)!=ownership||(remainder&(ownership|StoragePhysical))||observedUs<=0)return {};
         return ObservedSeconds();
     }
 };
 inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
     const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
     using namespace NativeInventory;
+    if(scope=="Legendary Armory"){
+        if(character.empty()&&v.inventory.selectedArmory.count(account)&&ArmoryCoverageStamp(v,account))
+            return {0,v.inventory.liveArmory.at(account).completeUs};
+        return {required,0};
+    }
     if(scope=="Equipment")return {StoragePhysical,0};
     if(!admission.history.empty()){
         auto operational=admission;
@@ -234,7 +296,7 @@ inline StorageDemand InspectStorageDemand(const ReadModel& v,const NativeInvento
         if(row.type!="CraftingMaterial"&&row.type!="Trophy"&&row.type!="UpgradeComponent")
             covered&=~StorageInstanceDetails;
     }
-    return {RefreshEngine::ArenaNetApiRemainder(required,covered,0,true),stamp};
+    return {RefreshEngine::ArenaNetApiRemainder(required,covered,0,true),stamp,covered};
 }
 inline StorageDemand PollingDemand(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
     const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
@@ -286,6 +348,7 @@ inline uint64_t StorageApiRemainder(const ReadModel& v,const NativeInventory::Li
 }
 inline std::optional<int64_t> StorageApiCoverageStamp(const ReadModel& v,const NativeInventory::LiveItemAdmission& admission,
     const std::string& account,const std::string& scope,const std::string& character,uint64_t required=InventoryFields){
+    if(scope=="Legendary Armory"&&character.empty()&&v.inventory.selectedArmory.count(account))return ArmoryCoverageStamp(v,account);
     return InspectStorageDemand(v,admission,account,scope,character,required).Covered();
 }
 // The current configuration receipt is already admitted by the existing
@@ -391,8 +454,11 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
             const auto slash=slot.position.find('/');
             if(slash==std::string::npos||!PositionIndex(std::string_view(slot.position).substr(0,slash))||
                std::string_view(slot.position).substr(slash+1)!=item.slot)continue;
-            if(slot.id!=item.id){slot.priorEquipmentLocation=true;continue;}
-            if(slot.count!=1)continue;
+            if(slot.id!=item.id){
+                if(RefreshEngine::PreferInGame(observed,row.apiObservedUs))slot.priorEquipmentLocation=true;
+                continue;
+            }
+            if(slot.count!=1&&!(slot.count==0&&(slot.armoryReference||SelectedLegendaryEffect(row))))continue;
             if(match)ambiguous=true;
             else match=&slot;
         }
@@ -425,6 +491,24 @@ void ProjectEquipmentReferences(ReadModel& v,const CharacterIdentity::Address& a
         components(true,item.infusions,item.infusion_positions);
     }
 }
+// Current raw instance identity and retained typed fields are independent
+// admissions from the same owner. A newer explicit raw contradiction must
+// not be masked by an older typed body. Missing raw rows/fields prove nothing.
+inline bool InstanceReplacesBodyItem(const GWL_EquipmentRow& raw,const EquipmentItem& item,
+    const Live::Configuration::Persistence::BrowsingHistory* history,int64_t stamp){
+    using namespace Cache::LiveConfigurationStore;
+    if(!history||raw.template_index+1!=static_cast<uint32_t>(item.tab))return false;
+    const auto* slot=Live::Configuration::EquipmentSlot(raw.slot);
+    if(!slot||item.slot!=slot)return false;
+    if(raw.state!=GWL_SLOT_EMPTY&&
+       (raw.state!=GWL_SLOT_OCCUPIED||!Live::Configuration::Positive(raw.item_id)))return false;
+    const auto id=raw.state==GWL_SLOT_EMPTY?uint32_t{0}:raw.item_id.value;
+    if(id==item.id)return false;
+    for(const auto& field:history->rows)
+        if(field.field.kind==Kind::Item&&field.field.tab==item.tab&&
+           field.field.position==static_cast<int>(raw.slot))return stamp>field.observedUs;
+    return false;
+}
 // One response owns every equivalence group. Do not merge group numbers
 // across receipts, characters or templates sampled at different times.
 // Retain all independently qualified references; repeated groups contribute
@@ -444,7 +528,8 @@ inline void ProjectEquipmentInstanceReferences(ReadModel& v,const CharacterIdent
         if(!bodies||!bodies->equipment[tab])return false;
         const auto* slot=C::EquipmentSlot(row.slot);
         return slot&&std::any_of(bodies->equipment[tab]->equipment.begin(),bodies->equipment[tab]->equipment.end(),
-            [&](const auto& item){return item.slot==slot&&(item.id||item.explicitly_empty);});
+            [&](const auto& item){return item.slot==slot&&(item.id||item.explicitly_empty)&&
+                !InstanceReplacesBodyItem(row,item,history,stamp);});
     };
     using namespace Cache::LiveConfigurationStore;
     const auto newerField=[&](const GWL_EquipmentRow& row,Kind kind)->const Field*{
@@ -567,10 +652,129 @@ inline void ProjectBrowsingEquipmentReferences(ReadModel& v,const CharacterIdent
     const Live::Configuration::Persistence::BrowsingHistory& history,
     const std::vector<GWL_EquipmentInstanceRow>* instances,int64_t instanceStamp,int64_t publicationUs){
     if(instances)ProjectEquipmentInstanceReferences(v,address,*instances,instanceStamp,&bodies,publicationUs,&history);
-    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)
-        if(bodies.equipment[tab])
-            ProjectEquipmentReferences(v,address,*bodies.equipment[tab],bodies.equipmentStamp,
-                tab==bodies.equipmentSelection,&history,publicationUs);
+    for(int tab=1;tab<=static_cast<int>(GWL_MAX_TEMPLATES);++tab)if(bodies.equipment[tab]){
+        const auto& body=*bodies.equipment[tab];
+        if(!instances){ProjectEquipmentReferences(v,address,body,bodies.equipmentStamp,
+            tab==bodies.equipmentSelection,&history,publicationUs);continue;}
+        auto selected=body;
+        selected.equipment.erase(std::remove_if(selected.equipment.begin(),selected.equipment.end(),[&](const auto& item){
+            return std::any_of(instances->begin(),instances->end(),[&](const auto& row){
+                return InstanceReplacesBodyItem(row.equipment.appearance.equipment,item,&history,instanceStamp);
+            });
+        }),selected.equipment.end());
+        ProjectEquipmentReferences(v,address,selected,bodies.equipmentStamp,
+            tab==bodies.equipmentSelection,&history,publicationUs);
+    }
+}
+// Whole positional ownership is independent of optional API detail work.
+inline std::optional<RefreshStatus::Scope> StorageOwnershipDisplayScope(
+    const StorageDemand& demand,const std::string& scope,const std::string& character,int64_t now,bool automatic){
+    if(scope!="Bags"&&scope!="Bank"&&scope!="Shared inventory")return {};
+    const auto stamp=demand.OwnershipCovered();
+    if(!stamp)return {};
+    auto evidence=RefreshStatus::Observed(*stamp,!character.empty(),automatic);
+    evidence.fresh=RefreshEngine::InGameFresh(*stamp,now);
+    return evidence;
+}
+// Data provenance, not retrieval demand. Only selected facts contribute to
+// each source's age. A scope with no selected evidence is reported separately.
+struct StorageFreshnessSummary {
+    RefreshStatus::Aggregate live,api;
+    bool unobserved=false;
+    void Merge(const StorageFreshnessSummary& other){
+        live.Merge(other.live);api.Merge(other.api);unobserved|=other.unobserved;
+    }
+    bool HasEvidence()const{return live.count||api.count;}
+    // Reuse the published API scope inspection for API-backed freshness.
+    // It cannot add API provenance where no selected API facts exist.
+    void ApplyApiFreshness(const RefreshStatus::Scope& scope){
+        api.current=scope.fresh&&scope.access==RefreshStatus::Access::Allowed?api.confirmed:0;
+    }
+    void AppendTo(RefreshStatus::Aggregate& aggregate,int64_t now)const{
+        aggregate.Merge(live);aggregate.Merge(api);
+        if(unobserved||!HasEvidence())aggregate.Add(RefreshStatus::Scope{},now);
+    }
+    RefreshStatus::DisplayRow Row(const std::string& label,int64_t now)const{
+        namespace R=RefreshStatus;
+        const auto group=[&](R::Aggregate a){
+            a.sessionBound=false; // show actual observation age for characters too
+            auto row=R::GroupRow(label,a,now,R::FreshnessStyle::Retained);
+            if(row.value=="Refresh due"&&a.oldest)
+                row.value=(a.oldest==a.newest?std::string{}:"Oldest ")+R::Age(a.oldest,now);
+            return row;
+        };
+        if(!HasEvidence())return {label,"Not retrieved",R::Tone::Warning};
+        auto result=group(live.count?live:api);
+        result.value=(live.count?"Live: ":"API: ")+result.value;
+        if(live.count&&api.count){
+            const auto supplement=group(api);
+            result.value+=" / API: "+supplement.value;
+            if(supplement.tone==R::Tone::Warning)result.tone=supplement.tone;
+        }
+        if(unobserved){result.value+=" / Incomplete data";result.tone=R::Tone::Warning;}
+        return result;
+    }
+};
+// Use the actual shared display selector, not PollingDemand. Equal Live
+// quantity corroboration supports the displayed quantity without an API
+// dependency; an ambiguous Live quantity owns its position without an API count.
+// Include zero/empty observations (physical browsing can show them).
+inline std::map<ScopeKey,StorageFreshnessSummary> StorageDisplayObservations(
+    const ReadModel& v,const NativeInventory::InventoryDisplaySelection& selected,
+    const std::vector<NativeInventory::WalletRow>& walletRows,int64_t now){
+    using namespace NativeInventory;
+    namespace R=RefreshStatus;
+    std::map<ScopeKey,StorageFreshnessSummary> out;
+    const auto add=[&](const ScopeKey& key,bool live,int64_t stamp){
+        auto& summary=out[key];
+        auto evidence=R::Observed(stamp,false);
+        evidence.fresh=live?RefreshEngine::InGameFresh(stamp,now):stamp>0&&stamp<=now;
+        (live?summary.live:summary.api).Add(evidence,now);
+    };
+    for(const auto& row:v.inventory.liveItems){
+        if(v.inventory.privateReadFailed||v.blockedCredentials.count(row.slot.account)||!selected.QualifiedLive(row)||row.observedUs<=0)continue;
+        const auto& slot=row.slot;
+        auto stamp=row.observedUs;
+        if(row.priorCountUs>0&&LiveQuantityKnown(slot))stamp=std::min(stamp,row.priorCountUs);
+        add({slot.account,slot.scope,slot.character},true,stamp/RefreshEngine::MicrosPerSecond);
+    }
+    const auto items=[&](const auto& rows){
+        for(const auto& row:rows){
+            const auto& s=row.slot;
+            if(selected.Replaced(row)||selected.LiveQuantityCorroborated(row))continue;
+            const bool live=PhysicalLiveQuantity(s)||s.armoryQuantityUnknown;
+            const auto stamp=live||row.apiObservedUs<=0?row.captured:
+                row.apiObservedUs/RefreshEngine::MicrosPerSecond;
+            add({s.account,s.scope,s.character},live,stamp);
+        }
+    };
+    items(v.inventory.rows);items(v.inventory.nonStock);
+    for(const auto& chosen:walletRows){
+        const ScopeKey key{chosen.account,"Wallet",{}};
+        if(chosen.source==WalletEvidence::Live||LiveWallet::ApiEvidence(chosen))
+            add(key,chosen.source==WalletEvidence::Live,chosen.observedUs/RefreshEngine::MicrosPerSecond);
+        else out[key].unobserved=true;
+    }
+    // A selected complete empty armory is evidence even without item rows.
+    for(const auto& account:v.inventory.selectedArmory)
+        if(const auto stamp=ArmoryCoverageStamp(v,account))
+            add({account,"Legendary Armory",{}},true,*stamp);
+    return out;
+}
+// All storage scopes, including empty API observations and API-only scopes,
+// resolve through the same rule. Eligibility never supplies provenance.
+inline StorageFreshnessSummary ResolveStorageFreshness(
+    const std::map<ScopeKey,StorageFreshnessSummary>& observations,const ScopeKey& key,
+    const NativeInventory::ScopeState* stored,const RefreshStatus::Scope& apiFreshness,int64_t now){
+    StorageFreshnessSummary selected;
+    const auto observed=observations.find(key);
+    if(observed!=observations.end())selected=observed->second;
+    else if(stored&&stored->success>0){
+        const auto stamp=stored->apiObservedUs>0?stored->apiObservedUs/RefreshEngine::MicrosPerSecond:stored->success;
+        selected.api.Add(RefreshStatus::Observed(stamp,false),now);
+    }else selected.unobserved=true;
+    selected.ApplyApiFreshness(apiFreshness);
+    return selected;
 }
 // Freshness of displayed equipment facts is independent of the API's
 // physical ownership, optional field fallback and propagation clock.
@@ -678,9 +882,9 @@ StockAssessment EvaluateLooseStock(const ReadModel& v,uint32_t id,const std::str
             }
             if(s.scope=="Materials"&&s.character.empty())continue; // semantic selection above
             if(!live.Selected(*it)||!LiveDisplayItem(s)||EquippedBagObservation(s)||InstalledObservation(s))continue;
-            // A matching retained row supplies independent quantity/binding
-            // fallback. Changed or new occupants contribute their own known
-            // quantity if the operation's eligibility evidence allows it.
+            // A matching measured quantity may share retained binding.
+            // Ambiguous quantities never acquire API stock. Changed or new
+            // occupants contribute only independently usable known quantity.
             bool paired=false;
             if(auto api=v.index.find(id);api!=v.index.end())for(auto index:api->second){
                 const auto& old=v.inventory.rows[index].slot;
@@ -737,14 +941,14 @@ inline void ReindexView(ReadModel& next){
     });
     for(const auto& s:next.inventory.states)next.scopes[{s.account,s.scope,s.character}]=s;
 }
-// Finalize the derived browsing copy, never the stored API snapshot. The API
-// supplies a pool per component. Split out only contributions attributable to
-// a physical parent. A Live reference cannot create another owned copy.
-inline void ReconcileInstalledEquipment(ReadModel& v){
+// Finalize the derived browsing copy, never the stored API snapshot. A
+// fixed physical socket can establish ownership; a template use alone cannot.
+inline bool ReconcileInstalledEquipment(ReadModel& v){
     using namespace NativeInventory;
-    if(v.displayEquipmentReferences.empty())return;
+    if(v.displayEquipmentReferences.empty())return false;
     LiveItemAdmission admission;admission.equipmentReferences=v.displayEquipmentReferences;
-    if(ReconcileInstalledPools(v.inventory,admission))ReindexView(v);
+    if(!ReconcileInstalledPools(v.inventory,admission))return false;
+    ReindexView(v);return true;
 }
 inline void FilterIdentityView(ReadModel& next,bool existingIndex=false){
     const auto safe=[&](const std::string& account,const std::string& name){
@@ -814,6 +1018,206 @@ std::shared_ptr<View> PrepareIdentityInvalidation(const View& before,
     next->inventory.rosters.erase(account);next->inventory.rosterStamps.erase(account);
     if(bindingsChanged)FilterIdentityView(*next,true);
     return next;
+}
+// Reconcile ordinary physical equipment on the derived display copy. A
+// qualified instance group is positive ownership evidence in its own right;
+// only a complete ALL position set bounds the unobserved API remainder.
+// Never copy an API count into Live, match group IDs across receipts, or
+// turn configuration ownership into transferable/operational stock.
+inline bool ReconcileEquipmentOwnership(ReadModel& v,const CharacterIdentity::Address& address,
+    const std::vector<GWL_EquipmentInstanceRow>& instances,int64_t stamp,bool completePositions){
+    using namespace NativeInventory;
+    namespace C=Live::Configuration;
+    if(stamp<=0||v.inventory.privateReadFailed||!CurrentPublishedIdentity(v,address)||
+       !gwl_contract::scoped_equipment_instances(GWL_CONFIGURATION_ALL,instances.data(),
+           static_cast<uint32_t>(instances.size()),GWL_CAP_EQUIPMENT_INSTANCES|
+           GWL_CAP_EQUIPMENT_BINDING|GWL_CAP_EQUIPMENT_SOCKETS))return false;
+    const auto positionCoverage=C::EquipmentPositionCoverage(GWL_PARTIAL,instances);
+    completePositions=completePositions&&positionCoverage==C::AllEquipmentPositions;
+    const auto completeFor=[&](std::string_view type){
+        if(completePositions)return true;
+        // A structurally complete ALL skeleton may contain unknown positions
+        // outside this broad gear category. They cannot hold this type.
+        if(!positionCoverage||*positionCoverage==C::AllEquipmentPositions)return false;
+        const auto required=C::EquipmentTypePositions(type);
+        return (*positionCoverage&required)==required;
+    };
+    using Coordinate=std::pair<uint32_t,std::string>;
+    struct Extent {
+        std::set<uint32_t> groups;
+        size_t unknown=0;
+        std::map<uint32_t,const LiveItemEvidence*> observedGroups;
+        const LiveItemEvidence* ungrouped=nullptr;
+    };
+    std::map<uint32_t,Extent> equipped;
+    std::map<Coordinate,uint32_t> coordinates;
+    LiveItemAdmission admission;admission.equipmentReferences=v.displayEquipmentReferences;
+    const auto selection=LiveStockSelection::From(v.inventory.liveItems,admission,v.inventory.rows);
+    // Resolve actual selected template locations, not API positions or item
+    // IDs alone. The position suffix is semantic even for a paired API row.
+    std::map<Coordinate,const LiveItemEvidence*> references;
+    for(const auto& e:v.inventory.liveItems){
+        const auto& s=e.slot;
+        if(s.account!=address.account||s.character!=address.name||s.scope!="Equipment"||
+           !s.equipmentReference||!selection.Selected(e)||s.position.find("/Installed ")!=std::string::npos)continue;
+        const auto slash=s.position.rfind('/');
+        if(slash==std::string::npos)continue;
+        const auto key=Coordinate{s.equipmentTemplate,s.position.substr(slash+1)};
+        auto [it,unique]=references.emplace(key,&e);
+        if(!unique)it->second=nullptr;
+    }
+    for(const auto& instance:instances){
+        const auto& row=instance.equipment.appearance.equipment;
+        if(row.state!=GWL_SLOT_EMPTY&&(row.state!=GWL_SLOT_OCCUPIED||!C::Positive(row.item_id)))continue;
+        const auto id=row.state==GWL_SLOT_OCCUPIED?row.item_id.value:0;
+        const Coordinate key{row.template_index+1,C::EquipmentSlot(row.slot)};
+        coordinates[key]=id;
+        if(!id)continue;
+        auto& extent=equipped[id];
+        const auto found=references.find(key);
+        const auto* ref=found==references.end()?nullptr:found->second;
+        if(ref&&(ref->slot.id!=id||!FixedEquipmentDefinition(*ref)||SelectedLegendaryEffect(*ref)))ref=nullptr;
+        if(instance.instance_group.state==GWL_VALUE_KNOWN){
+            const auto group=instance.instance_group.value;
+            extent.groups.insert(group);
+            if(ref){
+                auto& chosen=extent.observedGroups[group];
+                if(!chosen||ref->slot.equipmentTemplateActive)chosen=ref;
+            }
+        }else{
+            ++extent.unknown; // could be another group or a distinct instance
+            if(ref&&(!extent.ungrouped||ref->slot.equipmentTemplateActive))extent.ungrouped=ref;
+        }
+    }
+    // A newer contradictory coordinate cannot be combined with older
+    // equivalence groups. Preserve independent evidence until another ALL
+    // observation establishes its instance relationships.
+    std::set<uint32_t> changed;
+    for(const auto& [coordinate,ref]:references){
+        if(!ref||ref->observedUs<=stamp)continue;
+        const auto prior=coordinates.find(coordinate);
+        if(prior!=coordinates.end()&&prior->second==ref->slot.id)continue;
+        if(prior!=coordinates.end()&&prior->second)changed.insert(prior->second);
+        if(ref->slot.id)changed.insert(ref->slot.id);
+    }
+    const auto normalSlot=[](const Slot& s){
+        const auto slash=s.position.find('/');
+        if(slash==std::string::npos||!PositionIndex(std::string_view(s.position).substr(0,slash)))return false;
+        for(uint32_t pos=1;pos<=GWL_EQUIP_RELIC;++pos)
+            if(s.position.substr(slash+1)==C::EquipmentSlot(pos))return true;
+        return false;
+    };
+    std::set<uint32_t> armory;
+    for(const auto& row:v.inventory.rows)
+        if(row.slot.account==address.account&&row.slot.scope=="Legendary Armory"&&row.slot.count>0)
+            armory.insert(row.slot.id);
+    auto& rows=v.inventory.rows;
+    std::map<uint32_t,std::vector<size_t>> comparable;
+    std::set<uint32_t> apiPreferred;
+    std::set<size_t> retire;
+    for(size_t i=0;i<rows.size();++i){
+        const auto& row=rows[i];const auto& s=row.slot;
+        if(s.account!=address.account||s.character!=address.name||s.scope!="Equipment"||
+           InstalledObservation(s)||!s.id||changed.count(s.id))continue;
+        const bool positional=normalSlot(s);
+        if(completeFor(row.type)&&positional&&!equipped.count(s.id)&&RefreshEngine::PreferInGame(stamp,row.apiObservedUs)){
+            retire.insert(i);continue;
+        }
+        if(s.count<=0||s.armoryReference||armory.count(s.id)||row.rarity=="Legendary"||SelectedLegendaryEffect(row))continue;
+        // Slotless ordinary gear may be stored in another template. A
+        // slotless upgrade stack or character-wide tool is not template gear.
+        const auto slash=s.position.find('/');
+        const bool inactiveGear=slash!=std::string::npos&&
+            PositionIndex(std::string_view(s.position).substr(0,slash))&&s.position.substr(slash+1)=="Armory"&&
+            (row.type=="Weapon"||row.type=="Armor"||row.type=="Back"||row.type=="Trinket"||row.type=="Relic");
+        // A known current template identity also classifies the same
+        // slotless ID as comparable gear when API metadata is missing.
+        const auto extent=equipped.find(s.id);
+        const bool knownGear=extent!=equipped.end()&&
+            (!extent->second.observedGroups.empty()||extent->second.ungrouped);
+        const bool slotless=slash!=std::string::npos&&
+            PositionIndex(std::string_view(s.position).substr(0,slash))&&s.position.substr(slash+1)=="Armory";
+        if(!positional&&!inactiveGear&&!(slotless&&knownGear))continue;
+        if(!RefreshEngine::PreferInGame(stamp,row.apiObservedUs))apiPreferred.insert(s.id);
+        comparable[s.id].push_back(i);
+    }
+    // Even an independently retrieved empty equipment scope is evidence.
+    // Use the original scope request watermark rather than its completion
+    // time. The reader supplies the established legacy watermark when needed.
+    const auto scope=v.scopes.find({address.account,"Equipment",address.name});
+    const auto apiScopeUs=scope==v.scopes.end()?int64_t{0}:scope->second.apiObservedUs;
+    for(const auto& [id,extent]:equipped)
+        if(!comparable.count(id)&&!RefreshEngine::PreferInGame(stamp,apiScopeUs))apiPreferred.insert(id);
+    std::set<uint32_t> ids;
+    for(const auto& entry:comparable)ids.insert(entry.first);
+    for(const auto& entry:equipped)ids.insert(entry.first);
+    std::vector<Row> observedRows;
+    bool modified=!retire.empty();
+    for(auto id:ids){
+        if(changed.count(id)||armory.count(id)||apiPreferred.count(id))continue;
+        const auto found=equipped.find(id);
+        const Extent empty;
+        const auto& extent=found==equipped.end()?empty:found->second;
+        std::vector<const LiveItemEvidence*> proof;
+        for(const auto& [group,ref]:extent.observedGroups){(void)group;proof.push_back(ref);}
+        // At least one ordinary physical item exists for an occupied
+        // position even when its equivalence group is not reported. Never
+        // infer another distinct copy from an unknown group.
+        if(proof.empty()&&extent.groups.empty()&&extent.ungrouped)proof.push_back(extent.ungrouped);
+        auto& indices=comparable[id];
+        // Use the public type of the independent Live proof, then the same
+        // cached definition on any comparable retrieved row. Unknown type
+        // requires full positional extent.
+        const auto type=!proof.empty()?std::string_view(proof.front()->type):
+            !indices.empty()?std::string_view(rows[indices.front()].type):std::string_view{};
+        const bool complete=completeFor(type);
+        // Prefer matching current locations before unresolved or contradicted
+        // API locations when consuming overlap. In complete coverage only the
+        // possible ungrouped remainder may retain independently retrieved stock.
+        const auto rank=[&](size_t i){
+            const auto& s=rows[i].slot;
+            const auto* live=selection.Position(s);
+            return live&&live->slot.id==id?0:s.priorEquipmentLocation?2:1;
+        };
+        std::stable_sort(indices.begin(),indices.end(),[&](size_t a,size_t b){return rank(a)<rank(b);});
+        size_t overlap=proof.size();
+        size_t remaining=complete?extent.groups.size()+extent.unknown-proof.size():std::numeric_limits<size_t>::max();
+        for(auto index:indices){
+            auto& count=rows[index].slot.count;
+            const auto consumed=std::min<uint64_t>(overlap,static_cast<uint64_t>(count));
+            if(consumed){count-=static_cast<int64_t>(consumed);overlap-=static_cast<size_t>(consumed);modified=true;}
+            if(!count||!remaining){retire.insert(index);modified=true;continue;}
+            if(complete){
+                if(static_cast<uint64_t>(count)>remaining){count=static_cast<int64_t>(remaining);modified=true;}
+                remaining-=static_cast<size_t>(count);
+            }
+        }
+        for(const auto* ref:proof){
+            Row row;row.slot=ref->slot;row.slot.count=1;row.slot.equipmentReference=false;
+            row.slot.physicalLiveEquipment=true;
+            // A single unidentified group in an otherwise complete extent
+            // can still establish an exact singleton. Only differing lower
+            // and upper bounds (or incomplete coverage) leave ambiguity.
+            row.slot.equipmentQuantityIncomplete=!complete||
+                proof.size()!=extent.groups.size()+extent.unknown;
+            // The instance group is observed at this receipt's original stamp,
+            // not the newest optional field, current render or an API request.
+            row.captured=stamp/RefreshEngine::MicrosPerSecond;
+            row.name=ref->name;row.rarity=ref->rarity;row.type=ref->type;row.chat=ref->chat;
+            row.subtype=ref->subtype;row.armorWeight=ref->armorWeight;
+            observedRows.push_back(std::move(row));modified=true;
+        }
+    }
+    if(!retire.empty()){
+        size_t write=0;
+        for(size_t read=0;read<rows.size();++read)if(!retire.count(read)){
+            if(write!=read)rows[write]=std::move(rows[read]);
+            ++write;
+        }
+        rows.resize(write);
+    }
+    for(auto& row:observedRows)rows.push_back(std::move(row));
+    return modified;
 }
 // Pure, immutable preparation: do not hold the reader mutex for this copy.
 template<class View>

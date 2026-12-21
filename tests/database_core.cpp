@@ -48,6 +48,7 @@
 #include "../src/PublicReferenceTypes.h"
 #include "../src/LiveStorageStore.h"
 #include "../src/LiveMaterialsStore.h"
+#include "../src/LiveArmoryStore.h"
 #include "../src/PrivateAccountAcquisition.h"
 #include "../src/CharacterToolsCore.h"
 #include "../src/CompletionCache.h"
@@ -77,6 +78,48 @@ void Upgrade(DB::Connection& db, int version) {
 }
 
 int case_database_core(int, char**) {
+    {
+        namespace C=AlterEgo::Cache;
+        namespace N=AlterEgo::NativeInventory;
+        namespace I=AlterEgo::CharacterIdentity;
+        namespace S=AlterEgo::Storage;
+        Scratch temp("live-armory-schema");
+        const auto path=(temp.dir/"armory.db").u8string();
+        {
+            DB::Connection db(path,DB::Connection::OpenMode::Create);
+            DB::Migrate(db,S::Rev1::AccountCacheApplicationId,23,C::UpgradeAccountCacheSchema);
+            db.Exec("INSERT INTO cache_character_identity_state VALUES('A',1);"
+                "INSERT INTO cache_character_bindings VALUES('A','Hero',1,'2021-02-03T04:05:06Z','Ranger','Human',1);");
+        }
+        C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
+        const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
+        const I::Address address{"A","Hero",{1,*evidence,1},1};
+        auto capture=[&](int64_t stamp,GWL_Status status,std::vector<GWL_ArmoryRow> rows){
+            DB::Transaction tx(db);
+            if(!C::LiveArmoryStore::Store(db,address,stamp,status,rows))return false;
+            tx.Commit();return true;
+        };
+        assert(capture(100,GWL_OK,{{10,0,{GWL_VALUE_KNOWN,3}},{20,0,{GWL_VALUE_KNOWN,0}}}));
+        assert(capture(200,GWL_PARTIAL,{{10,0,{}},{30,0,{GWL_VALUE_KNOWN,7}}}));
+        std::map<std::string,N::ArmorySnapshot> snapshots;
+        C::LiveArmoryStore::Read(db,snapshots);
+        const auto& partial=snapshots.at("A");
+        assert(partial.latestUs==200&&partial.completeUs==100&&partial.members.size()==3&&!partial.CompleteQuantities());
+        assert(partial.members.at(10).row.slot.count==3&&partial.members.at(10).quantityUs==100&&partial.members.at(10).memberUs==200);
+        assert(partial.members.at(20).row.slot.count==0&&partial.members.at(20).quantityUs==100);
+        assert(!capture(199,GWL_OK,{{30,0,{GWL_VALUE_KNOWN,2}}}));
+        assert(!capture(201,GWL_OK,{}));
+        assert(capture(300,GWL_OK,{{10,0,{GWL_VALUE_KNOWN,0}},{40,0,{}}}));
+        snapshots.clear();C::LiveArmoryStore::Read(db,snapshots);
+        const auto& complete=snapshots.at("A");
+        assert(complete.completeUs==300&&complete.members.size()==2&&!complete.members.count(20)&&!complete.members.count(30));
+        assert(complete.members.at(10).row.slot.count==0&&complete.members.at(10).quantityUs==300);
+        assert(complete.members.at(40).quantityUs==0&&!complete.CompleteQuantities());
+        assert(capture(400,GWL_OK,{{40,0,{GWL_VALUE_KNOWN,5}}}));
+        snapshots.clear();C::LiveArmoryStore::Read(db,snapshots);
+        assert(snapshots.at("A").CompleteQuantities()&&snapshots.at("A").members.at(40).row.slot.count==5);
+    }
+
     {
         // Production dependency index versus the former ordered scan.
         // Full bounded dye coordinates, sorted as the durable query returns.
@@ -3268,6 +3311,36 @@ int case_database_core(int, char**) {
             replacement.item=0;save(100000030,{replacement});check(db,{"0/1","0/3"},true);
             replacement.item=97;replacement.capacity=4;save(100000031,{replacement});check(db,{},false);
         }
+        // Qualified zero survives persistence and reopening, does not borrow
+        // older positive API quantities, and remains separate from unknown.
+        for(auto domain:{L::Domain::Bank,L::Domain::Shared,L::Domain::Bags}){
+            const std::string scope=L::Scope(domain);
+            const auto character=domain==L::Domain::Bags?std::string("Hero"):std::string{};
+            LS::Field zero{GWL_ITEM_POSITION,0,0,11,0,0};zero.quantityZero=true;
+            const auto save=[&](int64_t stamp,LS::Field f){
+                DB::Transaction tx(db);assert(LS::Store(db,domain,address,stamp,{f}));tx.Commit();
+            };
+            save(100000040,zero);
+            {
+                C::AccountCacheConnection reopened(paths.AccountCache().u8string(),DB::Connection::OpenMode::Existing);
+                const auto rows=LS::Read(reopened,domain,address);
+                const auto current=std::find_if(rows.begin(),rows.end(),[](const auto& row){return row.field.kind==GWL_ITEM_POSITION&&row.field.container==0&&row.field.position==0;});
+                assert(current!=rows.end()&&current->field.quantityZero&&current->field.QuantityKnown());
+                std::vector<AlterEgo::NativeInventory::LiveItemEvidence> evidenceRows;
+                LS::AppendItemEvidence(reopened,evidenceRows);
+                const auto observed=std::find_if(evidenceRows.begin(),evidenceRows.end(),[&](const auto& row){return row.slot.scope==scope&&row.slot.character==character&&row.slot.id==11&&row.observedUs==100000040;});
+                assert(observed!=evidenceRows.end()&&AlterEgo::NativeInventory::LiveQuantityKnown(observed->slot)&&observed->slot.count==0);
+                assert(LS::ReadConflicts(reopened).count({address.account,scope,character}));
+            }
+            auto unknown=zero;unknown.quantityZero=false;
+            save(100000041,unknown);
+            std::vector<AlterEgo::NativeInventory::LiveItemEvidence> evidenceRows;
+            LS::AppendItemEvidence(db,evidenceRows);
+            const auto observed=std::find_if(evidenceRows.begin(),evidenceRows.end(),[&](const auto& row){return row.slot.scope==scope&&row.slot.character==character&&row.slot.id==11&&row.observedUs==100000041;});
+            assert(observed!=evidenceRows.end()&&!AlterEgo::NativeInventory::LiveQuantityKnown(observed->slot)&&observed->priorCount==0&&observed->priorCountUs==100000040);
+            auto positive=zero;positive.quantityZero=false;positive.quantity=10;save(100000042,positive);
+            auto empty=unknown;empty.item=0;save(100000043,empty);
+        }
         db.Verify();
     }
     {
@@ -3321,7 +3394,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,20,100,42,0,1,0,2,'Other');");
         }
         C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==23);
+        assert(db.Scalar("PRAGMA user_version")==S::Rev1::AccountCacheSchemaVersion);
         assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE observed_us=100 AND item_id=42 AND owner='Other' AND account_bound=0")==1);
         assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values WHERE kind BETWEEN 17 AND 24")==0);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
@@ -3374,7 +3447,7 @@ int case_database_core(int, char**) {
                 "INSERT INTO private_live_equipment_binding VALUES('A','Hero',7,2,14,100,42,0,1,0,2,'Other');");
         }
         C::AccountCacheConnection db(path,DB::Connection::OpenMode::Existing);
-        assert(db.Scalar("PRAGMA user_version")==23);
+        assert(db.Scalar("PRAGMA user_version")==S::Rev1::AccountCacheSchemaVersion);
         assert(db.Scalar("SELECT count(*) FROM private_live_configuration_values")==3);
         assert(db.Scalar("SELECT count(*) FROM private_live_equipment_binding WHERE owner='Other' AND observed_us=100")==1);
         const auto evidence=I::Normalize({"2021-02-03T04:05:06Z","Ranger","Human"});assert(evidence);
