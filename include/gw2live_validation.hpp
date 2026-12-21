@@ -288,7 +288,9 @@ inline bool row(const GWL_ItemRow& r) noexcept {
 }
 inline bool row(const GWL_MaterialRow& r) noexcept {return r.item_id&&!r.reserved&&value(r.quantity);}
 inline bool row(const GWL_CollectionRow& r) noexcept {return r.collection_id&&optional_id(r.item_id)&&flag(r.owned);}
-// The independently qualified ordinary currency getter excludes the special Gem path.
+// Legacy complete-wallet receipts excluded Gem. Only use this for implicit
+// sparse absence from receipts that may predate Gem support, never to reject
+// an explicit observed currency row (new providers emit Gem even at zero).
 inline constexpr bool regular_wallet_currency(uint32_t id) noexcept {return id!=0&&id!=4;}
 inline bool row(const GWL_WalletRow& r) noexcept {return r.currency_id&&!r.reserved&&value(r.balance);}
 inline bool row(const GWL_VaultRow& r) noexcept {

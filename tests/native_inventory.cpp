@@ -1579,6 +1579,10 @@ int case_native_inventory(int,char**){
         const std::vector<GWL_WalletRow> completeWire{{1,0,{GWL_VALUE_KNOWN,0,0}},{900,0,{GWL_VALUE_KNOWN,0,22}}};
         assert(LiveWallet::Complete(completeWire,LiveWallet::Qualified(completeWire),GWL_OK));
         assert(!LiveWallet::Complete(completeWire,LiveWallet::Qualified(completeWire),GWL_PARTIAL));
+        auto gemWire=completeWire;gemWire.push_back({4,0,{GWL_VALUE_KNOWN,0,19}});
+        assert(LiveWallet::Complete(gemWire,LiveWallet::Qualified(gemWire),GWL_OK));
+        gemWire.back().balance.value=0;
+        assert(LiveWallet::Complete(gemWire,LiveWallet::Qualified(gemWire),GWL_OK));
         WalletRow balance;balance.value=0;balance.source=WalletEvidence::Live;balance.observedUs=100;
         assert(LiveWallet::SelectBalance(&balance,false,true)==0);
         assert(!LiveWallet::DisplayRow(balance,true,false));
@@ -4276,6 +4280,18 @@ INSERT INTO character_identity_pending VALUES('A',1);
         assert(RecordLiveWallet(r,"A",104000000,{{1,2},{901,11}}, {},true));
         snapshot=Read(r);
         assert(find(901).value==11&&find(900).value==0);
+        // Complete old provider receipt did not assert Gem absence. A new
+        // explicit Gem row supersedes stale API and shares browse coverage.
+        assert(find(4).source==WalletEvidence::Api&&find(4).value==23);
+        assert(RecordLiveWallet(r,"A",105000000,{{1,2},{901,11},{4,19}}, {},true));
+        snapshot=Read(r);model.inventory=snapshot;
+        assert(find(4).source==WalletEvidence::Live&&find(4).value==19);
+        assert(I::BalanceCoverage(model,"A","Wallet",needed,105)==105);
+        assert(RecordLiveWallet(r,"A",106000000,{{1,2},{901,11},{4,0}}, {},true));
+        snapshot=Read(r);model.inventory=snapshot;
+        assert(find(4).source==WalletEvidence::Live&&find(4).value==0);
+        assert(LiveWallet::DisplayRow(find(4),false)->value==0);
+        assert(I::BalanceCoverage(model,"A","Wallet",needed,106)==106);
     }
     auto wallet=ParseWallet(Json::parse(R"([{"id":1,"value":123456},{"id":2,"value":0}])"));
     RecordWallet(root,{"account-a","Wallet","","Ready",200,200},&wallet);
