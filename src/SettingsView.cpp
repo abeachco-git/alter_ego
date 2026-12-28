@@ -30,6 +30,7 @@
 #include "PublicSeedRuntime.h"
 #include "LiveRuntime.h"
 #include "LiveHealthPresentation.h"
+#include "LiveProviderLog.h"
 #include "LiveSourceUI.h"
 #include <sstream>
 
@@ -377,6 +378,35 @@ std::string Report(const Snapshot& live){
         }
         out<<"\n";
     }
+    const auto trace=Live::RuntimeHost::DiagnosticHistory();
+    out<<"Host lifecycle: session generation "<<trace.generation<<" management revision "<<trace.management
+       <<" sampled "<<trace.sampledValid<<" acquisition bound "<<trace.acquisitionBound;
+    if(trace.sampledValid)out<<" sample age "<<std::chrono::duration_cast<std::chrono::milliseconds>(trace.captured-trace.sampled).count()<<"ms";
+    out<<" manual pending "<<trace.manualPending<<" loading "<<trace.loading
+       <<" process ID "<<GetCurrentProcessId()<<"\n";
+    out<<"Host masks: in flight 0x"<<std::hex<<trace.inFlight<<" waiting 0x"<<trace.waiting
+       <<" cooling 0x"<<trace.cooling<<" pending config 0x"<<trace.pending<<std::dec<<"\n";
+    const auto history=[&](const auto& ring,const char* label){
+        out<<label<<" ("<<ring.count<<"):\n";
+        for(size_t i=0;i<ring.count;++i){
+            const auto& e=ring.At(i);
+            out<<std::chrono::duration_cast<std::chrono::milliseconds>(trace.captured-e.at).count()<<"ms ago: "
+               <<Live::Diagnostic::Label(e.stage)<<" gen="<<e.current<<" management="<<e.management;
+            if(e.capability){
+                const auto domain=std::find_if(std::begin(Domains),std::end(Domains),[&](const auto& d){return d.bit==e.capability;});
+                out<<" "<<(domain==std::end(Domains)?"Other":domain->name)<<" req="<<e.request<<" issued gen="<<e.issued
+                   <<" status="<<e.status<<" queue="<<e.waitMs<<"ms read="<<e.readMs<<"ms host retry="<<e.retryMs<<"ms";
+            }
+            if(e.mask)out<<" mask=0x"<<std::hex<<e.mask<<std::dec;
+            out<<"\n";
+        }
+    };
+    history(trace.history.lifecycle,"Recent host lifecycle transitions");
+    history(trace.history.reads,"Recent host read failures/recoveries");
+    out<<"GW2 Live error log (current process, last 40 qualified records):\n";
+    const auto providerRows=Live::ProviderLog::ReadCurrentProcess();
+    if(providerRows.empty())out<<"No matching local provider error records (older DLL, no errors, or log unavailable).\n";
+    else for(const auto& row:providerRows)out<<row<<"\n";
     out<<"API alternatives are field/context dependent; actual source and age are shown by the owning views. "
        <<"Accepted partial results do not establish complete field coverage. Fast Load acceptance means submission, not completion.\n";
     return out.str();
@@ -443,7 +473,7 @@ void RenderLiveSettings(const Snapshot& live){
 
     }
     if(RenderActionButton("Copy diagnostics")){
-        CopyToClipboard(Report(live));
+        CopyToClipboard(Report(Live::RuntimeHost::DiagnosticStatus()));
     }
 }
 }

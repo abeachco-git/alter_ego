@@ -3,6 +3,8 @@
 #include "../src/LiveFailurePolicy.h"
 #include "../src/LiveHealthPresentation.h"
 #include "../src/LiveGameplayContext.h"
+#include "../src/LiveDiagnostics.h"
+#include "../src/LiveProviderLog.h"
 #include "../src/LiveStartupSchedule.h"
 #ifdef _WIN32
 #include "../src/LiveWindowsFiles.h"
@@ -763,6 +765,26 @@ void QualifyInterface(){
 }
 } // namespace
 int case_live_release_policy(int,char**){
+    {
+        namespace D=AlterEgo::Live::Diagnostic;
+        D::History history;D::Event e;e.capability=GWL_CAP_BUILD;e.stage=D::Stage::Recovery;
+        history.Read(e);assert(history.reads.count==0);
+        e.stage=D::Stage::ProviderStatus;e.request=1;history.Read(e);
+        e.stage=D::Stage::Recovery;e.request=2;history.Read(e);history.Read(e);
+        assert(history.reads.count==2&&history.reads.At(0).request==1&&history.reads.At(1).request==2);
+        for(uint64_t n=0;n<100;++n){e.request=n;history.Lifecycle(e);}
+        assert(history.lifecycle.count==24&&history.lifecycle.At(0).request==76&&history.lifecycle.At(23).request==99);
+        namespace L=AlterEgo::Live::ProviderLog;
+        const std::string line="2026-12-28T20:01:02.123Z pid=42 start=101 commit=0123456789012345678901234567890123456789 req=12 gen=3 status=7 stage=8 flags=2";
+        uint64_t stage=0,flags=0;
+        assert(L::Parse(line,42,101,stage,flags)&&stage==8&&flags==2);
+        assert(!L::Parse(line,42,102,stage,flags)&&!L::Parse(line,43,101,stage,flags)&&!L::Parse(line+" secret",42,101,stage,flags));
+        std::vector<std::string> rows;
+        for(int n=0;n<50;++n)L::Collect(rows,line+"\r\n",42,101,false);
+        assert(rows.size()==L::MaxRows&&rows.back().find("context ambiguous")!=std::string::npos);
+        L::Collect(rows,"incomplete\n"+line,42,101,true);assert(rows.size()==L::MaxRows);
+    }
+
     {
         using namespace std::chrono;
         CaptureQueue queue;

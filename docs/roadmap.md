@@ -4,6 +4,8 @@ Outstanding engineering, investigations and proposals only. Record delivered che
 
 ## Approved engineering work
 
+- [ ] **Host/provider error diagnostics (owner approved 2026-12-28):** bounded host lifecycle/read timeline and provider error-only rotating log, current-process validated log tail in Copy diagnostics; exact CI and private binary delivery pending.
+
 - [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
 
 - [ ] **Vault refresh footer presentation (owner approved 2026-12-15):** restore the original shared activity label and daily/weekly/special freshness rows; preserve independent manual Live demand during API activity, existing API refresh status and retry details, and all acquisition/15-second cadence contracts. Exact-commit CI and verified DLL delivery pending.

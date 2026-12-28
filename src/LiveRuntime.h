@@ -3,6 +3,7 @@
 #include "LiveFailurePolicy.h"
 #include "LiveAcquisition.h"
 #include "LiveGameplayContext.h"
+#include "LiveDiagnostics.h"
 #include "CharacterBuildTypes.h"
 #include "LiveConfiguration.h"
 #include "LiveConfigurationPersistence.h"
@@ -40,6 +41,8 @@ void Tick() noexcept;
 bool InitializingFor(const std::string& account,const std::string& character={});
 Snapshot Status();
 Snapshot DiagnosticStatus();
+// Copy-only: bounded history and current host lease counters, no source reads.
+Diagnostic::Snapshot DiagnosticHistory();
 // Diagnostics only, separate from provider operation health and source authority.
 void ReportAdmission(uint64_t capability,const GWL_Request& request,FailurePolicy::HostAdmission outcome) noexcept;
 // Evidence eligibility (not a permission to initiate a read). Cooldown is

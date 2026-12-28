@@ -33,6 +33,7 @@ struct Owner {
     CaptureQueue capture;
     FailurePolicy failures; // lifetime of the current activated provider
     GameplayContext gameplay;
+    Diagnostic::History diagnosticHistory;
     GWL_Context configurationContext{};
     RefreshEngine::ActiveConfigurationCadence configurationCadence;
     Clock::time_point buildReceived{},equipmentReceived{},inactiveReceived{},inactiveBuildReceived{},configurationDemandSince{};
@@ -65,6 +66,29 @@ struct Owner {
     std::atomic<bool> cancelCheck{false};
     std::optional<bool> pendingEnabled;
 };
+using DS=Diagnostic::Stage;
+void TraceLifecycle(Owner& state,DS stage,uint64_t mask=0){
+    Diagnostic::Event e;e.at=Clock::now();e.stage=stage;
+    e.current=state.gameplay.Diagnostics().generation;e.management=state.managementRevision;e.mask=mask;
+    state.diagnosticHistory.Lifecycle(e);
+}
+void TraceRead(Owner& state,DS stage,uint64_t capability,const GWL_Request& issued,GWL_Status status,
+    int64_t waitMs=0,int64_t readMs=0){
+    Diagnostic::Event e;e.at=Clock::now();e.stage=stage;e.capability=capability;
+    e.request=issued.request_id;e.issued=issued.context.session_generation;e.current=state.gameplay.Diagnostics().generation;
+    e.management=state.managementRevision;e.status=status;e.waitMs=waitMs;e.readMs=readMs;
+    e.mask=state.failures.Cooling(e.at);
+    if(e.mask&capability){
+        unsigned index=0;for(auto bit=capability;bit>1;bit>>=1)++index;
+        if(index<state.failures.Entries().size())
+            e.retryMs=std::chrono::duration_cast<std::chrono::milliseconds>(state.failures.Entries()[index].retry-e.at).count();
+    }
+    state.diagnosticHistory.Read(e);
+}
+void TraceInvalidation(Owner& state,GameplayContext::DiagnosticState before,DS stage){
+    const auto after=state.gameplay.Diagnostics();
+    if((before.valid&&!after.valid)||(before.acquisitionBound&&!after.acquisitionBound))TraceLifecycle(state,stage);
+}
 void ClearBuildEvidence(Owner& state){
     state.configurationConflicts.build={};state.activeBuild.reset();state.inactiveBuild.reset();
     state.inactiveBuildTab=0;state.buildSelection=0;state.buildReceived={};state.inactiveBuildReceived={};state.buildScope={};
@@ -123,7 +147,7 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
         if(state.snapshot.busy){
             if(state.snapshot.checking&&!state.snapshot.togglePending&&(work==Work::Enable||work==Work::Disable)){
                 if(state.managementRevision==(std::numeric_limits<uint64_t>::max)())return false;
-                ++state.managementRevision;state.retainedConfiguration.clear();state.failures.RetireClaims();state.location.Cancel();state.gameplay.Invalidate();
+                ++state.managementRevision;state.retainedConfiguration.clear();state.failures.RetireClaims();state.location.Cancel();state.gameplay.Invalidate();TraceLifecycle(state,DS::ManagementFence);
                 state.pendingEnabled=work==Work::Enable;state.snapshot.togglePending=true;
                 if(work==Work::Disable){state.snapshot.enabled=false;state.snapshot.capabilities=0;}
                 state.cancelCheck.store(true);return true;
@@ -155,7 +179,7 @@ bool Schedule(Owner& state,Work work,const Approval& approved,bool automatic){
             state.retainedConfiguration.clear();
             state.failures.RetireClaims();
             state.location.Cancel();
-            state.gameplay.Invalidate();
+            state.gameplay.Invalidate();TraceLifecycle(state,DS::ManagementFence);
         }
         state.snapshot.busy=true;
         state.snapshot.checking=work==Work::Check;state.cancelCheck.store(false);
@@ -209,54 +233,74 @@ template<class Row,class Read>
 Observation<Row> ReadOnWorker(uint64_t capability,const GWL_Request& issued,const CurrentContext& current,Read&& read){
     if(!current||Background::Workers().Stopping())return {};
     auto* state=owner.Peek();if(!state)return {};
+    const auto queued=Clock::now();
     CaptureQueue::Lease capture(state->capture,capability);
+    const auto waitMs=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-queued).count();
     if(Background::Workers().Stopping())return {};
     // No provider claim while character selection or loading prevents a
     // fresh gameplay sample; the established account alone is insufficient.
     const auto before=current();
-    if(!before||!gwl_contract::same_context(issued.context,*before))
+    if(!before||!gwl_contract::same_context(issued.context,*before)){
+        std::lock_guard<std::mutex> lock(state->mutex);TraceRead(*state,DS::BeforeCallerContext,capability,issued,GWL_CONTEXT_CHANGED,waitMs);
         return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
+    }
     Manager* manager=nullptr;
     uint64_t managementRevision=0;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay())return {};
-        if(!state->gameplay.Matches(issued.context,Clock::now()))
+        if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay()){
+            TraceRead(*state,DS::HostUnavailable,capability,issued,GWL_UNAVAILABLE,waitMs);return {};
+        }
+        if(!state->gameplay.Matches(issued.context,Clock::now())){
+            TraceRead(*state,DS::BeforeHostLease,capability,issued,GWL_CONTEXT_CHANGED,waitMs);
             return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
+        }
         manager=state->manager.get();managementRevision=state->managementRevision;
-        if(!manager||!(state->snapshot.capabilities&capability))return {};
+        if(!manager||!(state->snapshot.capabilities&capability)){TraceRead(*state,DS::HostUnavailable,capability,issued,GWL_UNAVAILABLE,waitMs);return {};}
         const auto admission=state->failures.Claim(capability,Clock::now());
-        if(admission!=GWL_OK)return {ReadDisposition::Unavailable,admission,{},{}};
+        if(admission!=GWL_OK){TraceRead(*state,DS::ClaimDenied,capability,issued,admission,waitMs);return {ReadDisposition::Unavailable,admission,{},{}};}
     }
     // Always release the domain claim, including exception/cancellation.
     struct Finish {
-        Owner& state;uint64_t bit,revision;bool pending=true;
+        Owner& state;uint64_t bit,revision;const GWL_Request& request;bool pending=true;
         ~Finish(){if(pending){std::lock_guard<std::mutex> lock(state.mutex);
-            if(state.managementRevision==revision)state.failures.Finish(bit,GWL_BUSY,Clock::now(),false,GWL_CONTEXT_CHANGED);}}
-    } finish{*state,capability,managementRevision};
+            if(state.managementRevision==revision){state.failures.Finish(bit,GWL_BUSY,Clock::now(),false,GWL_CONTEXT_CHANGED);
+                TraceRead(state,DS::WorkerCancelled,bit,request,GWL_CONTEXT_CHANGED);}}}
+    } finish{*state,capability,managementRevision,issued};
+    const auto started=Clock::now();
     auto result=read(*manager);
+    const auto readMs=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-started).count();
     if(Background::Workers().Stopping())return {};
     // A management transition may have happened while the read was admitted.
     // Recheck the host admission snapshot before returning staged observations.
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         if(!state->snapshot.active||!state->snapshot.enabled||state->snapshot.BlocksGameplay()||
-           state->managementRevision!=managementRevision)return {};
-        if(!state->gameplay.Matches(issued.context,Clock::now()))
+           state->managementRevision!=managementRevision){TraceRead(*state,DS::AfterManagementFence,capability,issued,result.status,waitMs,readMs);return {};}
+        if(!state->gameplay.Matches(issued.context,Clock::now())){
+            TraceRead(*state,DS::AfterHostLease,capability,issued,result.status,waitMs,readMs);
             return {ReadDisposition::ContextChanged,GWL_CONTEXT_CHANGED,{},{}};
+        }
         // Only admitted provider outcomes count. Host validation errors,
         // context transitions and contention do not poison the capability.
         const auto outcome=result.malformedReply?GWL_UNAVAILABLE:
             (result.disposition==ReadDisposition::Accepted||
              result.disposition==ReadDisposition::ProviderStatus)?result.status:GWL_BUSY;
         state->failures.Finish(capability,outcome,Clock::now(),result.malformedReply,result.status);
+        const auto stage=result.disposition==ReadDisposition::Accepted?DS::Recovery:
+            result.disposition==ReadDisposition::ProviderStatus?DS::ProviderStatus:
+            result.disposition==ReadDisposition::InvalidPayload?DS::InvalidPayload:
+            result.disposition==ReadDisposition::ContextChanged?DS::WireContextChanged:DS::ModuleUnavailable;
+        // No history work for ordinary successful reads unless a previous read failed.
+        if(stage!=DS::Recovery||(state->diagnosticHistory.failed&capability))
+            TraceRead(*state,stage,capability,issued,result.status,waitMs,readMs);
         constexpr uint64_t tracked=GWL_CAP_BUILD|GWL_CAP_EQUIPMENT|GWL_CAP_INVENTORY|
             GWL_CAP_BANK|GWL_CAP_SHARED_INVENTORY|GWL_CAP_MATERIALS|GWL_CAP_WALLET|GWL_CAP_RANGER_PETS|GWL_CAP_VAULT|GWL_CAP_ACHIEVEMENTS|GWL_CAP_LEGENDARY_ARMORY;
         if((capability&tracked)&&result.disposition==ReadDisposition::Accepted)
             state->failures.AwaitAdmission(capability,issued.request_id);
         finish.pending=false;
         if(state->failures.SharedSuspended()){
-            state->gameplay.Invalidate();
+            state->gameplay.Invalidate();TraceLifecycle(*state,DS::SharedSuspended);
             return {ReadDisposition::ProviderStatus,GWL_INCOMPATIBLE_SHARED_LAYOUT,{},{}};
         }
     }
@@ -789,10 +833,15 @@ void RunConfiguration(Owner& state,const ConfigurationWork& work){
         if(historicalProtection.BodyProtected(tab))
             state.configurationConflicts.equipment.bodies[tab].RetainProtection(*historicalProtection.BodyFor(tab));
     using H=FailurePolicy::HostAdmission;
-    if(buildAdmissionRequest)state.failures.ReportAdmission(GWL_CAP_BUILD,buildAdmissionRequest,
-        !buildReceipt.fields.empty()?H::Admitted:buildFields.empty()?H::NoFacts:H::Withheld);
-    if(equipmentAdmissionRequest)state.failures.ReportAdmission(GWL_CAP_EQUIPMENT,equipmentAdmissionRequest,
-        !equipmentReceipt.fields.empty()?H::Admitted:equipmentFields.empty()?H::NoFacts:H::Withheld);
+    const auto admission=[&](uint64_t bit,uint64_t request,H outcome){
+        if(!request)return;
+        state.failures.ReportAdmission(bit,request,outcome);
+        if(outcome==H::NoFacts||outcome==H::Withheld)
+            TraceRead(state,outcome==H::NoFacts?DS::HostNoFacts:DS::HostWithheld,bit,
+                GWL_Request{sizeof(GWL_Request),0,request,expected},GWL_OK);
+    };
+    admission(GWL_CAP_BUILD,buildAdmissionRequest,!buildReceipt.fields.empty()?H::Admitted:buildFields.empty()?H::NoFacts:H::Withheld);
+    admission(GWL_CAP_EQUIPMENT,equipmentAdmissionRequest,!equipmentReceipt.fields.empty()?H::Admitted:equipmentFields.empty()?H::NoFacts:H::Withheld);
 }
 // Public geography metadata runs on the existing owned location job, after
 // the companion lease returns. A batch is independent of roster acquisition.
@@ -1302,15 +1351,22 @@ void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,co
                 const auto revision=NativeAccounts::SelectionRevision();
                 state->manualPending=manualPending;
                 if(manualPending)state->location.Cancel();
+                const auto beforeCredentials=state->gameplay.Diagnostics();
                 state->gameplay.ReconcileCredentials(revision.credentials);
+                TraceInvalidation(*state,beforeCredentials,DS::CredentialsChanged);
                 if(state->failures.SharedSuspended()){state->location.Cancel();return;}
                 if(!revision.ready||!address||revision.credentials!=address->credentialGeneration){
-                    state->gameplay.Invalidate();state->location.Cancel();return;
+                    const auto before=state->gameplay.Diagnostics();
+                    state->gameplay.Invalidate();TraceInvalidation(*state,before,DS::RegistryUnready);state->location.Cancel();return;
                 }
                 const auto now=Clock::now();
+                const auto before=state->gameplay.Diagnostics();
                 bool newAcquisitionSession=false;
                 state->gameplay.Observe(address,name,map,profession,race,specialization,now,&newAcquisitionSession);
-                if(newAcquisitionSession)state->failures.RecoverGameplay();
+                if(newAcquisitionSession){const auto cooling=state->failures.Cooling(now);state->failures.RecoverGameplay();
+                    TraceLifecycle(*state,DS::SessionEstablished,cooling&~state->failures.Cooling(now));}
+                else if(state->gameplay.Diagnostics().generation!=before.generation)TraceLifecycle(*state,DS::ContextRequalified);
+                else TraceInvalidation(*state,before,DS::IdentityInvalidated);
                 const auto sample=state->gameplay.Current(now);
                 if(sample)state->location.Reconcile(*sample,state->managementRevision,now);
                 else state->location.Cancel();
@@ -1322,13 +1378,15 @@ void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,co
 }
 void InvalidateGameplay() noexcept{
     try{if(auto* state=owner.Peek()){
-        std::lock_guard<std::mutex> lock(state->mutex);state->gameplay.Invalidate();state->location.Cancel();
+        std::lock_guard<std::mutex> lock(state->mutex);const auto before=state->gameplay.Diagnostics();
+        state->gameplay.Invalidate();TraceInvalidation(*state,before,DS::IdentityInvalidated);state->location.Cancel();
     }}catch(...){}
 }
 void InvalidateChangedGameplay(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t specialization) noexcept{
     try{if(auto* state=owner.Peek()){
         std::lock_guard<std::mutex> lock(state->mutex);
-        state->gameplay.InvalidateChanged(name,map,profession,race,specialization);
+        const auto before=state->gameplay.Diagnostics();state->gameplay.InvalidateChanged(name,map,profession,race,specialization);
+        TraceInvalidation(*state,before,state->gameplay.Diagnostics().acquisitionBound?DS::ContextInvalidated:DS::IdentityInvalidated);
         if(!state->gameplay.Ready(Clock::now()))state->location.Cancel();
     }}catch(...){}
 }
@@ -1442,15 +1500,19 @@ GWL_Status ManualLoad(const GameplayContext::Sample& approved,const CharacterIde
 void ReportAdmission(uint64_t capability,const GWL_Request& request,FailurePolicy::HostAdmission outcome) noexcept{
     try{if(auto* state=owner.Peek()){
         std::lock_guard<std::mutex> lock(state->mutex);
-        if(state->gameplay.Matches(request.context,Clock::now()))
+        if(state->gameplay.Matches(request.context,Clock::now())){
             state->failures.ReportAdmission(capability,request.request_id,outcome);
+            if(outcome==FailurePolicy::HostAdmission::Withheld||outcome==FailurePolicy::HostAdmission::NoFacts)
+                TraceRead(*state,outcome==FailurePolicy::HostAdmission::Withheld?DS::HostWithheld:DS::HostNoFacts,capability,request,GWL_OK);
+        }
     }}catch(...){}
 }
 Snapshot Status(){
     if(auto* state=owner.Peek()){
         std::lock_guard<std::mutex> lock(state->mutex);
         const auto revision=NativeAccounts::SelectionRevision();
-        state->gameplay.ReconcileCredentials(revision.credentials);
+        const auto before=state->gameplay.Diagnostics();state->gameplay.ReconcileCredentials(revision.credentials);
+        TraceInvalidation(*state,before,DS::CredentialsChanged);
         auto view=state->snapshot;
         view.accountEstablished=state->gameplay.AccountEstablished(revision.credentials);
         view.gameplayReady=revision.ready&&view.accountEstablished&&state->gameplay.Ready(Clock::now());
@@ -1463,6 +1525,23 @@ Snapshot Status(){
         return view;
     }
     Snapshot view;view.message="Companion storage unavailable.";return view;
+}
+Diagnostic::Snapshot DiagnosticHistory(){
+    Diagnostic::Snapshot view;
+    if(auto* state=owner.Peek()){
+        {std::lock_guard<std::mutex> lock(state->mutex);
+            view.captured=Clock::now();view.history=state->diagnosticHistory;
+            const auto g=state->gameplay.Diagnostics();
+            view.generation=g.generation;view.sampled=g.sampled;view.sampledValid=g.valid;
+            view.acquisitionBound=g.acquisitionBound;view.management=state->managementRevision;
+            view.cooling=state->failures.Cooling(view.captured);view.pending=state->configurationPending;
+            view.manualPending=state->manualPending;view.loading=state->loadingCharacter;
+            const auto& entries=state->failures.Entries();
+            for(size_t i=0;i<entries.size();++i)if(entries[i].inFlight)view.inFlight|=uint64_t{1}<<i;
+        }
+        view.waiting=state->capture.WaitingMask();
+    }
+    return view;
 }
 Snapshot DiagnosticStatus(){
     auto view=Status();

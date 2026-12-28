@@ -144,6 +144,8 @@ public:
         else if(valid_&&(sample_.wire.map_id!=map||sample_.wire.profession!=profession||
            sample_.wire.race!=race||sample_.specialization!=spec))InvalidateSample();
     }
+    struct DiagnosticState {uint64_t generation;Clock::time_point sampled;bool valid,acquisitionBound;};
+    DiagnosticState Diagnostics()const noexcept{return {generation_,sample_.sampled,valid_,acquisitionAddress_.has_value()};}
     bool Ready(Clock::time_point now)const{
         return valid_&&now>=sample_.sampled&&now-sample_.sampled<=std::chrono::seconds(2);
     }
