@@ -1337,13 +1337,13 @@ static void RenderWeeklyRaidSection(const std::string& weeklyResetStr, const std
 
 void AlterEgo::CompletionViews::RenderVaultPeriods(const std::string& dailyResetStr,const std::string& weeklyResetStr,
     const NativeProgress::Period& daily,const NativeProgress::Period& weekly,const NativeProgress::Period& special,
-    std::chrono::system_clock::time_point seasonEnd){
-    AlterEgo::VaultView::RenderPeriod(0, "Daily Objectives", dailyResetStr.c_str(), daily,seasonEnd,g_VaultHideComplete,g_ShowVaultAssistance,g_VaultLayouts[0],RenderVaultSectionToggle);
+    std::chrono::system_clock::time_point seasonEnd,const std::string& account,const std::array<int64_t,3>& ends){
+    AlterEgo::VaultView::RenderPeriod(0, "Daily Objectives", dailyResetStr.c_str(), daily,seasonEnd,g_VaultHideComplete,g_ShowVaultAssistance,g_VaultLayouts[0],RenderVaultSectionToggle,account,ends[0]);
 
     ImGui::Spacing();
     ImGui::Separator();
 
-    AlterEgo::VaultView::RenderPeriod(1, "Weekly Objectives", weeklyResetStr.c_str(), weekly,seasonEnd,g_VaultHideComplete,g_ShowVaultAssistance,g_VaultLayouts[1],RenderVaultSectionToggle);
+    AlterEgo::VaultView::RenderPeriod(1, "Weekly Objectives", weeklyResetStr.c_str(), weekly,seasonEnd,g_VaultHideComplete,g_ShowVaultAssistance,g_VaultLayouts[1],RenderVaultSectionToggle,account,ends[1]);
 
     { // Always show Special, including pending/empty seasonal data.
         ImGui::Spacing();
@@ -1362,7 +1362,7 @@ void AlterEgo::CompletionViews::RenderVaultPeriods(const std::string& dailyReset
                 seasonLabel = "ended";
             }
         }
-        AlterEgo::VaultView::RenderPeriod(2, "Special Objectives", seasonLabel.c_str(), special,seasonEnd,g_VaultHideComplete,g_ShowVaultAssistance,g_VaultLayouts[2],RenderVaultSectionToggle);
+        AlterEgo::VaultView::RenderPeriod(2, "Special Objectives", seasonLabel.c_str(), special,seasonEnd,g_VaultHideComplete,g_ShowVaultAssistance,g_VaultLayouts[2],RenderVaultSectionToggle,account,ends[2]);
     }
 }
 void AlterEgo::CompletionViews::RenderClearsSections(const std::string& dailyResetStr,const std::string& weeklyResetStr,

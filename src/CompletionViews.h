@@ -13,7 +13,7 @@ namespace AlterEgo::CompletionViews {
 void LoadClearUiSettings();
 void RenderVaultPeriods(const std::string& dailyResetStr,const std::string& weeklyResetStr,
     const NativeProgress::Period& daily,const NativeProgress::Period& weekly,const NativeProgress::Period& special,
-    std::chrono::system_clock::time_point seasonEnd);
+    std::chrono::system_clock::time_point seasonEnd, const std::string& account,const std::array<int64_t,3>& ends);
 void RenderClearsSections(const std::string& dailyResetStr,const std::string& weeklyResetStr,
     const std::vector<ClearsPublicRuntime::ClearEntry>& dailyFractals,
     const std::vector<ClearsPublicRuntime::ClearEntry>& dailyBounties,

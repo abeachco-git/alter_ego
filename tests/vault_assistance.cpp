@@ -412,6 +412,87 @@ int case_vault_assistance(int, char**) {
         assert(SpecificScheduled("Complete a Meta-Event or Events in Cantha",Match("Complete a Meta-Event or Events in Cantha","PvE")).empty());
         assert(SpecificScheduled("Defeat the Fire Elemental World Boss",Match("Defeat the Fire Elemental World Boss","PvE")).size()==1);
     }
+    // Every Vault arm origin shares exact objective completion, independent
+    // of the Auto alarm setting, schedule specificity and reward claiming.
+    {
+        namespace A=AlterEgo::VaultAutoAlarm;
+        const R::ObjectiveBinding daily{"Account",42,0,start+86400};
+        const R::ObjectiveBinding weekly{"Account",43,1,start+604800};
+        const R::ObjectiveBinding other{"Other",42,0,start+86400};
+        const R::Occurrence event{"Shared event","","",start,100};
+        R::State reminders;A::Policy policy;
+        assert(reminders.AddManual(event,now,daily));
+        assert(reminders.AddManual(event,now,weekly));
+        assert(reminders.AddManual(event,now,other));
+        assert(reminders.Records().size()==1&&reminders.HasBoundManual("Account",now));
+        assert(reminders.Add({"Standalone","","",start,100},now));
+        policy.Sync(reminders,{},now,"Account",false); // auto disabled
+        reminders.CompleteObjectives({},now); // missing coverage must not cancel
+        assert(reminders.HasFor(event.label,start,daily));
+        reminders.Tick(start-600,0,silent);
+        assert(reminders.Snooze(event.label,start,start-600,0,3));
+        const auto revision=reminders.MutationRevision();
+        reminders.CompleteObjectives({daily},start-500); // done, not necessarily claimed
+        assert(reminders.MutationRevision()>revision&&!reminders.HasFor(event.label,start,daily));
+        assert(reminders.HasFor(event.label,start,weekly)&&reminders.HasFor(event.label,start,other));
+        R::State restored;assert(!R::Decode(restored,R::Encode(reminders),start-400,0));
+        assert(restored.HasFor(event.label,start,weekly)&&restored.HasFor(event.label,start,other));
+        restored.CompleteObjectives({weekly,other},start-399);
+        assert(!restored.Has(event.label,start)&&restored.Has("Standalone",start));
+        int delivered=0;restored.Tick(start+180,1000,[&]{++delivered;});assert(delivered==0);
+        // Visible and pending reminders, plus explicit Next, all retire.
+        R::State next;assert(next.AddManual(event,now,daily));
+        next.Tick(start-600,0,silent);
+        assert(next.Records().front().Visible());
+        auto nextEvent=event;nextEvent.start+=3600;
+        assert(next.Next(next.Records().front(),nextEvent,start-600));
+        assert(next.HasFor(event.label,nextEvent.start,daily));
+        next.CompleteObjectives({daily},start-599);assert(next.Empty());
+        assert(next.AddManual(event,now,daily));
+        next.CompleteObjectives({daily},now);assert(next.Empty());
+        // A user-requested Next from an automatic reminder preserves its
+        // objective even if auto alarm is switched off afterwards.
+        policy.enabled=true;
+        A::Candidate candidate{{daily.account,event.label,daily.objective,daily.period,daily.end},event};
+        policy.Sync(next,{candidate},now,"Account");next.Tick(start-600,0,silent);
+        assert(next.Next(next.Records().front(),nextEvent,start-600));
+        policy.enabled=false;policy.Sync(next,{},start-599,"Account",false);
+        assert(next.HasFor(event.label,nextEvent.start,daily));
+        next.CompleteObjectives({daily},start-599);assert(next.Empty());
+        // Automatic and manual interests in the same occurrence are independent.
+        policy.enabled=true;policy.Sync(next,{candidate},now,"Account");
+        assert(next.AddManual(event,now,weekly));
+        next.CompleteObjectives({daily},now);
+        assert(next.HasFor(event.label,start,weekly)&&!next.HasFor(event.label,start,daily));
+        policy.enabled=false;policy.Sync(next,{},now,"Account",false);
+        assert(next.HasFor(event.label,start,weekly));
+        assert(next.CancelFor(event.label,start,weekly)&&next.Empty());
+        // The reverse order also retains a distinct auto interest when the
+        // manual quest completes first.
+        assert(next.AddManual(event,now,weekly));policy.enabled=true;
+        policy.Sync(next,{candidate},now,"Account");
+        assert(next.HasFor(event.label,start,daily)&&next.HasFor(event.label,start,weekly));
+        next.CompleteObjectives({weekly},now);assert(next.HasFor(event.label,start,daily));
+        next.CompleteObjectives({daily},now);assert(next.Empty());
+        // Exact disarm is scoped to an objective, including generic suggestions.
+        assert(next.AddManual(event,now,daily));
+        assert(next.AddManual(event,now,weekly));
+        assert(next.CancelFor(event.label,start,daily)&&next.HasFor(event.label,start,weekly));
+        policy.Disarm(next.Records().front());
+        assert(policy.Suppressed({weekly.account,event.label,weekly.objective,weekly.period,weekly.end}));
+        assert(!policy.Suppressed({daily.account,event.label,daily.objective,daily.period,daily.end}));
+        next.CompleteObjectives({},weekly.end);assert(next.Empty());
+        // Live's documented inclusive daily deadline matches the API reset.
+        const int64_t midnight=(start/86400+2)*86400;
+        const R::ObjectiveBinding api{"Account",42,0,midnight},live{"Account",42,0,midnight-1};
+        assert(api==live&&next.AddManual(event,now,api));
+        next.CompleteObjectives({live},now);assert(next.Empty());
+        // Old unbound persisted reminders are retained, never guessed into a quest.
+        assert(next.Add(event,now));auto legacy=R::Encode(next);
+        legacy[0].erase("manual_objectives");legacy[0].erase("standalone");
+        assert(!R::Decode(restored,legacy,now,0));
+        restored.CompleteObjectives({daily},now);assert(restored.Has(event.label,start));
+    }
     // Event-relative targets, including after-start snoozes, persist across
     // restart. Dismissal is occurrence-local, not an objective suppression.
     {

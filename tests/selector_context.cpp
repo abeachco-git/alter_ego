@@ -1475,6 +1475,8 @@ int case_selector_context(int, char**) {
     std::vector<std::string> directWhispered;
     const int64_t testUtc=VR::Utc();
     const int scheduleMinute=static_cast<int>((testUtc/60+20)%1440);
+    const auto bindingFor=[&](int period){return AlterEgo::EventReminder::ObjectiveBinding{
+        "Vault fixture",4294967295u,static_cast<uint32_t>(period),testUtc+86400};};
     auto vaultFrame=[&](ImVec2 mouse,bool left,bool reverse=false,bool dismiss=false,bool right=false){
         io.MousePos=mouse;io.MouseDown[0]=left;io.MouseDown[1]=right;io.MouseWheel=0;
         ImGui::NewFrame();
@@ -1506,7 +1508,8 @@ int case_selector_context(int, char**) {
             };
             ImGui::InvisibleButton("##vobj",ImVec2(280.f,ImGui::GetTextLineHeight()));
             vaultObjective[period]=ImGui::GetCurrentWindow()->DC.LastItemRect.GetCenter();
-            V::LocationContext("objective",options.front(),utc,copy,whisper);
+            const auto binding=bindingFor(period);
+            V::LocationContext("objective",options.front(),utc,copy,whisper,&binding);
             const auto p=ImGui::GetCursorScreenPos();
             const float w=280.f,action=V::ActionWidth(),y=p.y+ImGui::GetTextLineHeight()*.5f;
             vaultHint[period]=ImVec2(p.x+30,y);
@@ -1516,7 +1519,7 @@ int case_selector_context(int, char**) {
             const float timerEnd=p.x+w-action*3;
             vaultTimer[period]=ImVec2(timerEnd-ImGui::GetFontSize()*2.f,y);
             vaultBell[period]=ImVec2(timerEnd-ImGui::GetFontSize()*.5f,y);
-            V::Render(options,w,utc,copy,whisper,[&](const std::string& link){directWhispered.push_back(link);});
+            V::Render(options,w,utc,copy,whisper,[&](const std::string& link){directWhispered.push_back(link);},&binding);
             vaultOpen[period]=ImGui::IsPopupOpen(V::PopupId);
         }
         ImGui::End();ImGui::Render();
@@ -1611,6 +1614,7 @@ int case_selector_context(int, char**) {
     vaultFrame(outside,false);
     rightClick(vaultObjective[1]);leftClick(popupClickTarget(1));
     assert(VR::Reminders().Has("Destination 1",occurrence));
+    assert(VR::Reminders().HasFor("Destination 1",occurrence,bindingFor(1)));
     vaultFrame(outside,false,false,true);vaultFrame(outside,false);
     rightClick(vaultHint[1]);leftClick(popupClickTarget(1));
     assert(!VR::Reminders().Has("Destination 1",occurrence));
@@ -1634,6 +1638,11 @@ int case_selector_context(int, char**) {
     assert(!VR::Reminders().Has("Alternative",occurrence)&&vaultOpen[2]&&copied.size()==copiesBeforeReminders);
     leftClick(reminderHit);
     assert(VR::Reminders().Has("Alternative",occurrence)&&vaultOpen[2]&&copied.size()==copiesBeforeReminders);
+    assert(VR::Reminders().HasFor("Alternative",occurrence,bindingFor(2)));
+    VR::Reminders().CompleteObjectives({bindingFor(1)},testUtc); // other period with the same ID
+    assert(VR::Reminders().Has("Alternative",occurrence));
+    VR::Reminders().CompleteObjectives({bindingFor(2)},testUtc);
+    assert(VR::Reminders().Empty());
     VR::Shutdown();scheduleVault=false;
     assert(VR::Reminders().Empty());
     vaultFrame(outside,false,false,true);

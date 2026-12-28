@@ -11,7 +11,9 @@ using Json=nlohmann::json;
 inline Json Encode(const State& state){
     Json records=Json::array();
     for(const auto& r:state.Records()){
-        records.push_back({{"label",r.event.label},{"map",r.event.map},{"waypoint",r.event.waypoint},
+        Json bindings=Json::array();
+        for(const auto& b:r.manualObjectives)bindings.push_back({{"account",b.account},{"objective",b.objective},{"period",b.period},{"end",b.end}});
+        records.push_back({{"manual_objectives",std::move(bindings)},{"standalone",r.standalone},{"label",r.event.label},{"map",r.event.map},{"waypoint",r.event.waypoint},
             {"start",r.event.start},{"verified",r.event.verified},
             {"phase",r.phase==Phase::Pending?"pending":r.phase==Phase::Visible?"visible":r.phase==Phase::Snoozed?"snoozed":"dismissed"},
             {"snooze_utc",r.snoozeUntilUtc},{"automatic_account",r.automaticAccount},
@@ -33,7 +35,7 @@ inline int64_t DurableInteger(const Json& v){
 inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotonic){
     if(!records.is_array()||records.size()>4096||utc<=0||
        monotonic>INT64_MAX-MaxSnoozeDelay)throw std::runtime_error("Invalid event reminder preferences");
-    std::vector<Record> restored;std::set<std::pair<std::string,int64_t>> identities;
+    std::vector<Record> restored;std::set<std::pair<std::string,int64_t>> identities;bool removedBinding=false;
     for(const auto& v:records){
         if(!v.is_object())throw std::runtime_error("Invalid event reminder record");
         Record r;
@@ -51,6 +53,22 @@ inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotoni
            (objective!=0&&(r.automaticAccount.empty()||r.automaticEnd<=r.event.start)))
             throw std::runtime_error("Invalid automatic reminder identity");
         r.automaticObjective=static_cast<uint32_t>(objective);r.automaticPeriod=static_cast<uint32_t>(period);
+        const auto bindings=v.value("manual_objectives",Json::array());
+        if(!bindings.is_array()||bindings.size()>4096)throw std::runtime_error("Invalid manual reminder identities");
+        for(const auto& row:bindings){
+            ObjectiveBinding b;
+            b.account=row.at("account").get<std::string>();
+            const auto id=DurableInteger(row.at("objective")),p=DurableInteger(row.at("period"));
+            b.end=DurableInteger(row.at("end"));
+            if(id>UINT32_MAX||p>2||b.account.size()>1024||b.end<=r.event.start)throw std::runtime_error("Invalid manual reminder identity");
+            b.objective=static_cast<uint32_t>(id);b.period=static_cast<uint32_t>(p);
+            if(!b.Valid()||std::find(r.manualObjectives.begin(),r.manualObjectives.end(),b)!=r.manualObjectives.end())throw std::runtime_error("Invalid manual reminder identity");
+            r.manualObjectives.push_back(std::move(b));
+        }
+        if(v.contains("standalone")&&!v.at("standalone").is_boolean())throw std::runtime_error("Invalid standalone reminder flag");
+        r.standalone=v.value("standalone",r.automaticAccount.empty()&&r.manualObjectives.empty());
+        if(!r.standalone&&r.manualObjectives.empty()&&r.automaticAccount.empty())throw std::runtime_error("Missing reminder identity");
+        if(r.ManualInterest())r.autoAdmitted=true;
         // Legacy records had no separate five-minute alert. A restored
         // visible occurrence can receive that new warning once, if due.
         if(v.contains("urgent_delivered")&&!v.at("urgent_delivered").is_boolean())
@@ -71,7 +89,12 @@ inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotoni
             throw std::runtime_error("Invalid event reminder evidence");
         if(r.event.start<=utc&&(r.phase==Phase::Pending||r.phase==Phase::Dismissed||
            (!r.automaticAccount.empty()&&!r.automaticObjective)))continue;
-        if(r.automaticEnd&&r.automaticEnd<=utc)continue;
+        const auto before=r.manualObjectives.size();
+        r.manualObjectives.erase(std::remove_if(r.manualObjectives.begin(),r.manualObjectives.end(),[&](const auto& b){return b.end<=utc;}),r.manualObjectives.end());
+        removedBinding|=before!=r.manualObjectives.size();
+        if(r.automaticEnd&&r.automaticEnd<=utc){r.ClearAutomatic();removedBinding=true;}
+        if(!r.ManualInterest()&&r.automaticAccount.empty())continue;
+        r.autoAdmitted=r.ManualInterest();
         // An elapsed snooze is due on the first tick. Rebase remaining time
         // onto the new process clock; a wall-clock rollback cannot extend it
         // beyond the original snooze duration.
@@ -79,7 +102,7 @@ inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotoni
             r.snoozeUntil=monotonic+std::clamp<int64_t>(r.snoozeUntilUtc-utc,0,r.snoozeDuration);
         restored.push_back(std::move(r));
     }
-    const bool pruned=restored.size()!=records.size();
+    const bool pruned=removedBinding||restored.size()!=records.size();
     state.Restore(std::move(restored));return pruned;
 }
 inline constexpr const char* AutoPreferenceKey="vault_auto_alarm_v1";

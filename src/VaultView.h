@@ -10,5 +10,6 @@ VaultAssist::Options VaultOptions(const NativeProgress::Objective& obj,bool show
 using SectionToggle=bool(*)(int,const char*,const char*,const char*,bool,std::chrono::system_clock::time_point);
 void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
                   const NativeProgress::Period& period,std::chrono::system_clock::time_point seasonEnd,
-                  bool hideComplete,bool showAssistance,const SectionLayout::Mode& layout,SectionToggle toggle);
+                  bool hideComplete,bool showAssistance,const SectionLayout::Mode& layout,SectionToggle toggle,
+                  const std::string& account,int64_t periodEnd);
 }

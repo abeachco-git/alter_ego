@@ -133,10 +133,13 @@ inline int64_t QualifiedReminderStart(const Destination& d,int64_t utc){
 }
 // Apply an explicit desired state only to the occurrence the control displayed.
 // An event boundary must never silently arm the following recurrence.
-inline bool SetReminder(EventReminder::State& state,const Destination& d,int64_t start,int64_t now,bool armed){
+inline bool SetReminder(EventReminder::State& state,const Destination& d,int64_t start,int64_t now,bool armed,
+        const EventReminder::ObjectiveBinding* binding=nullptr){
     if(!start||QualifiedReminderStart(d,now)!=start)return false;
-    if(!armed)return state.Cancel(d.label,start);
-    return state.Add({d.label,d.map,WikiEvents::DecodeLocation(d.link)?d.link:std::string{},start,d.scheduleVerified},now);
+    if(binding&&(!binding->Valid()||binding->end<=start))return false;
+    if(!armed)return binding?state.CancelFor(d.label,start,*binding):state.Cancel(d.label,start);
+    EventReminder::Occurrence event{d.label,d.map,WikiEvents::DecodeLocation(d.link)?d.link:std::string{},start,d.scheduleVerified};
+    return binding?state.AddManual(std::move(event),now,*binding):state.Add(std::move(event),now);
 }
 inline bool RetainReminder(EventReminder::Record& r,const WikiEvents::Snapshot& snapshot){
     const auto e=snapshot.evidence.find(r.event.label);

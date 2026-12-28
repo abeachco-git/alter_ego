@@ -23,7 +23,7 @@ inline constexpr char LocationContextId[]="##vault_location_actions";
 // Explicit identity is required for groups (their last item ID can be zero or
 // the active child). A changed destination must not retarget an open menu.
 template<class Copy,class Whisper>
-inline void LocationContext(const char* surface,const VaultAssist::Destination& d,int64_t utc,const Copy& copy,const Whisper& whisper){
+inline void LocationContext(const char* surface,const VaultAssist::Destination& d,int64_t utc,const Copy& copy,const Whisper& whisper,const EventReminder::ObjectiveBinding* binding=nullptr){
     const auto occurrence=VaultAssist::QualifiedReminderStart(d,utc);
     if(d.link.empty()&&!occurrence)return;
     ImGui::PushID(surface);
@@ -34,7 +34,7 @@ inline void LocationContext(const char* surface,const VaultAssist::Destination& 
     if(ImGui::BeginPopupContextItem(LocationContextId)){
         if(!d.link.empty()&&UI::MenuAction("Copy Chat Link",UI::MenuIcon::Link))copy(d.link);
         if(!d.link.empty())whisper(d.link);
-        VaultReminderUI::Menu(d,utc);
+        VaultReminderUI::Menu(d,utc,binding);
         ImGui::EndPopup();
     }
     ImGui::PopID();
@@ -107,7 +107,7 @@ inline float DestinationWidth(const VaultAssist::Options& options){
 }
 
 template<class Copy,class DirectWhisper>
-inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t utc,const Copy& copy,const DirectWhisper& directWhisper){
+inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t utc,const Copy& copy,const DirectWhisper& directWhisper,const EventReminder::ObjectiveBinding* binding=nullptr){
     const float font=ImGui::GetFontSize(),line=ImGui::GetTextLineHeight();
     const float gap=ImGui::GetStyle().ItemInnerSpacing.x;
     const int time=VaultAssist::NextSeconds(d,utc);
@@ -136,7 +136,7 @@ inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t
     }
     if(tail>0.f){
         ImGui::SameLine(0.f,0.f);
-        VaultReminderUI::CountdownAction(d,utc,ImVec2(tail,line));
+        VaultReminderUI::CountdownAction(d,utc,ImVec2(tail,line),binding);
     }
     const auto text=ImGui::GetColorU32(ImGuiCol_Text);
     const auto muted=ImGui::GetColorU32(ImGuiCol_TextDisabled);
@@ -153,7 +153,7 @@ inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t
     const float titleRight=std::min(right,x+std::min(titleWidth,std::max(0.f,usable-mapReserve)));
     const bool titleClipped=UI::DrawEllipsizedText(draw,ImVec2(x,p.y),ImVec2(titleRight,p.y+line),text,d.label);
     const bool mapClipped=!d.map.empty()&&UI::DrawEllipsizedText(draw,ImVec2(titleRight+gap,p.y),ImVec2(right,p.y+line),muted,d.map);
-    if(tail>0.f)DrawCountdown(draw,ImVec2(right+shareW,p.y),tail,line,timer,time,reminder,VaultReminderUI::Marked(d,utc));
+    if(tail>0.f)DrawCountdown(draw,ImVec2(right+shareW,p.y),tail,line,timer,time,reminder,VaultReminderUI::Marked(d,utc,binding));
     if(hovered&&(!d.link.empty()||titleClipped||mapClipped)){
         ImGui::BeginTooltip();
         if(titleClipped||mapClipped){
@@ -175,7 +175,7 @@ inline void DestinationRow(const VaultAssist::Destination& d,float width,int64_t
 // once before rendering the objective and its helper. No retrieval or host
 // calls belong to this renderer.
 template<class Copy,class Whisper,class DirectWhisper>
-inline void Render(const VaultAssist::Options& options,float width,int64_t utc,const Copy& copy,const Whisper& whisper,const DirectWhisper& directWhisper){
+inline void Render(const VaultAssist::Options& options,float width,int64_t utc,const Copy& copy,const Whisper& whisper,const DirectWhisper& directWhisper,const EventReminder::ObjectiveBinding* binding=nullptr){
     using namespace VaultAssist;
     if(options.empty()||width<=0.f)return;
     const auto& first=options.front();
@@ -214,8 +214,8 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
     }
     if(timerW>0.f){
         ImGui::SetCursorScreenPos(ImVec2(p.x+titleW,p.y));
-        VaultReminderUI::CountdownAction(first,utc,ImVec2(timerW,lineH));
-        DrawCountdown(dl,ImVec2(p.x+titleW,p.y),timerW,lineH,timer,next,reminder,VaultReminderUI::Marked(first,utc));
+        VaultReminderUI::CountdownAction(first,utc,ImVec2(timerW,lineH),binding);
+        DrawCountdown(dl,ImVec2(p.x+titleW,p.y),timerW,lineH,timer,next,reminder,VaultReminderUI::Marked(first,utc,binding));
     }
     if(hasLink){
         ImGui::SetCursorScreenPos(ImVec2(p.x+hintW,p.y));
@@ -232,7 +232,7 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
         if(ImGui::IsItemHovered())ImGui::SetTooltip("Suggested locations");
     }
     ImGui::EndGroup();
-    LocationContext("helper",first,utc,copy,whisper);
+    LocationContext("helper",first,utc,copy,whisper,binding);
     if(hasLocations&&(open||arrow))ImGui::OpenPopup(PopupId);
     if(ImGui::BeginPopup(PopupId)){
         if(!hasLocations){ImGui::CloseCurrentPopup();ImGui::EndPopup();
@@ -248,9 +248,9 @@ inline void Render(const VaultAssist::Options& options,float width,int64_t utc,c
             ImGui::PushID(option.map.c_str());
             ImGui::PushID(option.link.c_str());
             ImGui::BeginGroup();
-            DestinationRow(option,rowWidth,utc,copy,directWhisper);
+            DestinationRow(option,rowWidth,utc,copy,directWhisper,binding);
             ImGui::EndGroup();
-            LocationContext("destination",option,utc,copy,whisper);
+            LocationContext("destination",option,utc,copy,whisper,binding);
             if(i+1<options.size())ImGui::Separator();
             ImGui::PopID();
             ImGui::PopID();

@@ -170,7 +170,8 @@ static void RenderVaultObjectiveRow(int period,const VaultObjective& obj,float w
 
 void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
                   const NativeProgress::Period& period,std::chrono::system_clock::time_point seasonEnd,
-                  bool hideComplete,bool showAssistance,const SectionLayout::Mode& layout,SectionToggle toggle)
+                  bool hideComplete,bool showAssistance,const SectionLayout::Mode& layout,SectionToggle toggle,
+                  const std::string& account,int64_t periodEnd)
 {
     // One heading for title, reset, claimed count and Astral Acclaim.
     // Count progress by completed objectives, independent of claiming rewards.
@@ -276,11 +277,12 @@ void RenderPeriod(int sectionIndex,const char* title,const char* resetLabel,
                     if(APIDefs)APIDefs->GUI_SendAlert("Location chat link copied.");
                 };
                 const auto whisper=[](const std::string& link){WhisperSelfMenuItem(link);};
-                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),utc,copy,whisper);
+                const EventReminder::ObjectiveBinding binding{account,obj.id,static_cast<uint32_t>(sectionIndex),periodEnd};
+                AlterEgo::VaultAssistUI::LocationContext("objective",options.front(),utc,copy,whisper,&binding);
                 ImGui::SetCursorScreenPos(ImVec2(origin.x+column*(cellW+gap),
                     ImGui::GetCursorScreenPos().y));
                 const auto directWhisper=[](const std::string& link){ChatBridge::QueueWhisperSelf(link);};
-                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy,whisper,directWhisper);
+                AlterEgo::VaultAssistUI::Render(options,cellW,utc,copy,whisper,directWhisper,&binding);
             }
             bottom = ImMax(bottom,ImGui::GetCursorScreenPos().y);
         }

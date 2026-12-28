@@ -11,9 +11,11 @@ namespace AlterEgo::VaultReminderUI {
 inline EventReminder::State& Reminders(){static EventReminder::State state;return state;}
 inline VaultAutoAlarm::Policy& AutoAlarm(){static VaultAutoAlarm::Policy state;return state;}
 inline bool& AutoEnabled(){return AutoAlarm().enabled;}
-inline bool SetManual(const VaultAssist::Destination& d,int64_t start,int64_t now,bool armed){
-    if(!VaultAssist::SetReminder(Reminders(),d,start,now,armed))return false;
-    AutoAlarm().SetSuppressed(d.label,!armed);
+inline bool SetManual(const VaultAssist::Destination& d,int64_t start,int64_t now,bool armed,
+        const EventReminder::ObjectiveBinding* binding=nullptr){
+    if(!VaultAssist::SetReminder(Reminders(),d,start,now,armed,binding))return false;
+    if(binding)AutoAlarm().SetSuppressed({binding->account,d.label,binding->objective,binding->period,binding->end},!armed);
+    else AutoAlarm().SetSuppressed(d.label,!armed);
     return true;
 }
 inline void Disarm(const EventReminder::Record& record){
@@ -32,19 +34,25 @@ inline WindowAttention::Pulse& Attention(){static WindowAttention::Pulse state;r
 inline double AttentionSeconds(){
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
-inline bool Marked(const VaultAssist::Destination& d,int64_t utc){
+inline bool Armed(const VaultAssist::Destination& d,int64_t start,const EventReminder::ObjectiveBinding* binding){
+    return binding?Reminders().HasFor(d.label,start,*binding):Reminders().Has(d.label,start);
+}
+inline bool CanArm(int64_t start,const EventReminder::ObjectiveBinding* binding){
+    return start&&(!binding||(binding->Valid()&&start<binding->end));
+}
+inline bool Marked(const VaultAssist::Destination& d,int64_t utc,const EventReminder::ObjectiveBinding* binding=nullptr){
     if(Reminders().Empty())return false;
     const auto start=VaultAssist::QualifiedReminderStart(d,utc);
-    return start&&Reminders().Has(d.label,start);
+    return CanArm(start,binding)&&Armed(d,start,binding);
 }
-inline void Menu(const VaultAssist::Destination& d,int64_t utc){
+inline void Menu(const VaultAssist::Destination& d,int64_t utc,const EventReminder::ObjectiveBinding* binding=nullptr){
     if(Closing().load())return;
     const auto start=VaultAssist::QualifiedReminderStart(d,utc);
-    if(!start)return;
-    const bool armed=Reminders().Has(d.label,start);
+    if(!CanArm(start,binding))return;
+    const bool armed=Armed(d,start,binding);
     if(UI::MenuAction(armed?"Cancel reminder":"Remind me (10 min before)",
         armed?UI::MenuIcon::Delete:UI::MenuIcon::Open)&&!Closing().load())
-        SetManual(d,start,Utc(),!armed);
+        SetManual(d,start,Utc(),!armed,binding);
 }
 // Draw a tiny bell without relying on an optional glyph in the host font.
 inline void Bell(ImDrawList* dl,ImVec2 p,float size,ImU32 c){
@@ -60,18 +68,21 @@ inline void Bell(ImDrawList* dl,ImVec2 p,float size){
 }
 // One native hit target for the entire countdown/bell. Scope by destination
 // and occurrence, so a sorted/replaced row cannot inherit a pending click.
-inline bool CountdownAction(const VaultAssist::Destination& d,int64_t utc,ImVec2 size){
+inline bool CountdownAction(const VaultAssist::Destination& d,int64_t utc,ImVec2 size,const EventReminder::ObjectiveBinding* binding=nullptr){
     const auto start=VaultAssist::QualifiedReminderStart(d,utc);
     if(!start||Closing().load()||size.x<=0.f||size.y<=0.f){ImGui::Dummy(size);return false;}
+    if(!CanArm(start,binding)){
+        ImGui::Dummy(size);if(ImGui::IsItemHovered())UI::Hint("No qualified occurrence before this objective resets.");return false;
+    }
     ImGui::PushID(d.label.c_str());ImGui::PushID(d.map.c_str());
     ImGui::PushID(d.link.c_str());ImGui::PushID(std::to_string(start).c_str());
-    const bool armed=Reminders().Has(d.label,start);
+    const bool armed=Armed(d,start,binding);
     const bool clicked=ImGui::InvisibleButton("##event_reminder_toggle",size);
     if(ImGui::IsItemHovered()){
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         UI::Hint(armed?"Cancel reminder":"Remind me (10 min before)");
     }
-    const bool changed=clicked&&!Closing().load()&&SetManual(d,start,Utc(),!armed);
+    const bool changed=clicked&&!Closing().load()&&SetManual(d,start,Utc(),!armed,binding);
     ImGui::PopID();ImGui::PopID();ImGui::PopID();ImGui::PopID();
     return changed;
 }
@@ -253,7 +264,7 @@ inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
             UI::SameLineIfActionFits("Snooze");
             const bool snooze=UI::AvailableActionButton("Snooze",Role::Compact,offset<=10,"No future snooze target remains.");
             UI::SameLineIfActionFits("Next");
-            const bool advance=UI::AvailableActionButton("Next",Role::Compact,bool(next),"No qualified next occurrence.");
+            const bool advance=UI::AvailableActionButton("Next",Role::Compact,next&&EventReminder::CanAdvance(r,next->start),"No qualified next occurrence before objective reset.");
             if(ImGui::IsItemHovered())UI::Hint("Remind me next occurrence");
             UI::SameLineIfActionFits("Disarm");
             const bool disarm=UI::Button("Disarm",ImVec2(0,0),Role::Compact);
@@ -264,7 +275,7 @@ inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
             if(advance&&next){
                 const auto event=e;
                 const auto clickNow=Utc();
-                if(next->start>clickNow&&(state.Has(next->label,next->start)||state.Add(*next,clickNow))){
+                if(state.Next(r,*next,clickNow)){
                     state.Dismiss(event.label,event.start,clickNow);continue;
                 }
             }

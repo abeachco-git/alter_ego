@@ -207,6 +207,7 @@ struct VaultDisplayCoverage {
     std::string account;
     std::array<int64_t,3> ends{};
     std::array<bool,3> complete{},admitted{},liveDeadline{};
+    std::vector<AlterEgo::EventReminder::ObjectiveBinding> completed;
 };
 
 // =========================================================================
@@ -1723,6 +1724,14 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
                 o.acclaim=static_cast<int32_t>(it->second.acclaim);o.rewardKnown=true;
             }
         };
+        const auto collectCompleted=[&](size_t i,const VaultPeriod& period,const LV::GroupDisplayCoverage& scope){
+            if(!reminders||!coverage||!LV::ReminderPeriodCurrent(scope.admitted,scope.end,now)||fence.account.empty())return;
+            for(const auto& obj:period.objectives)if(obj.id&&((obj.claimKnown&&obj.claimed)||obj.isDone())){
+                const AlterEgo::EventReminder::ObjectiveBinding binding{fence.account,obj.id,static_cast<uint32_t>(i),scope.end};
+                if(std::find(coverage->completed.begin(),coverage->completed.end(),binding)==coverage->completed.end())
+                    coverage->completed.push_back(binding);
+            }
+        };
         for(size_t i=0;i<3;++i){
             const bool apiDisplay=LV::ApiDisplayCurrent(fence,i,now,VaultRolloverPending(static_cast<uint8_t>(i)));
             const bool apiCurrent=apiDisplay&&!g_VaultApiAccess.Denied(i);
@@ -1739,7 +1748,8 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
                 // History cannot create a candidate. Do not revive removed
                 // or completed objectives through independent API fallback.
                 VaultPeriod visible;
-                LV::ProjectDisplay(visible,*api[i],history,fence,i,now,apiDisplay,apiCurrent,resolve);
+                const auto visibleScope=LV::ProjectDisplay(visible,*api[i],history,fence,i,now,apiDisplay,apiCurrent,resolve);
+                collectCompleted(i,visible,visibleScope);
                 auto& rows=periods[i]->objectives;
                 rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& row){
                     const auto it=std::find_if(visible.objectives.begin(),visible.objectives.end(),
@@ -1747,6 +1757,7 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
                     return it==visible.objectives.end()||it->isDone()||(it->claimKnown&&it->claimed);
                 }),rows.end());
             }
+            if(!history||!reminders)collectCompleted(i,*periods[i],scope);
             if(coverage){
                 coverage->ends[i]=scope.end;
                 coverage->admitted[i]=scope.admitted;
@@ -1764,6 +1775,13 @@ static void CaptureVaultDisplay(VaultPeriod& daily,VaultPeriod& weekly,VaultPeri
                 if(!AlterEgo::RefreshEngine::PreferInGame(g_LiveVaultEvidence.stamp,api[i]->apiObservedUs))continue;
                 LV::Overlay(*periods[i],group,g_LiveVaultEvidence.progress);
                 LV::AppendUnresolved(*periods[i],group,g_LiveVaultEvidence.progress,resolve);
+                // A newer qualified legacy observation takes precedence over
+                // the API completion projection for this group.
+                if(reminders&&coverage){
+                    auto& completed=coverage->completed;
+                    completed.erase(std::remove_if(completed.begin(),completed.end(),[&](const auto& b){return b.period==i;}),completed.end());
+                    collectCompleted(i,*periods[i],{coverage->ends[i],coverage->admitted[i],coverage->complete[i],coverage->liveDeadline[i]});
+                }
             }
         }
     }
@@ -1801,7 +1819,7 @@ static void RenderVaultTab(const std::string& dailyResetStr,const std::string& w
         return FormatTimeUntilReset(end,std::chrono::hours(0));
     };
     AlterEgo::CompletionViews::RenderVaultPeriods(countdown(0,dailyResetStr),
-        countdown(1,weeklyResetStr),daily,weekly,special,seasonEnd);
+        countdown(1,weeklyResetStr),daily,weekly,special,seasonEnd,coverage.account,coverage.ends);
     ImGui::EndChild();
 }
 
@@ -1906,16 +1924,18 @@ void MaintainVaultAutoAlarms(){
     namespace VR=AlterEgo::VaultReminderUI;
     static std::string lastAccount;
     static int64_t last=0;
-    static bool wasEnabled=false;
+    static bool wasEnabled=false,wasDemanded=false;
     const auto now=VR::Utc();
     const bool enabled=VR::AutoEnabled()&&VR::Persistence().qualified;
-    const auto account=enabled?GetEffectiveAccountName():std::string{};
-    if(now==last&&enabled==wasEnabled&&account==lastAccount)return;
-    if(wasEnabled&&!enabled)EndVaultViewDemand();
-    last=now;wasEnabled=enabled;lastAccount=account;
+    const auto account=(enabled||!VR::Reminders().Empty())?GetEffectiveAccountName():std::string{};
+    const bool demanded=enabled||VR::Reminders().HasBoundManual(account,now);
+    if(now==last&&enabled==wasEnabled&&demanded==wasDemanded&&account==lastAccount)return;
+    if(wasDemanded&&!demanded)EndVaultViewDemand();
+    last=now;wasEnabled=enabled;wasDemanded=demanded;lastAccount=account;
     std::vector<AlterEgo::VaultAutoAlarm::Candidate> candidates;
     bool complete=false;
-    if(enabled&&!account.empty()){
+    std::vector<AlterEgo::EventReminder::ObjectiveBinding> completed;
+    if(demanded&&!account.empty()){
         MaintainVaultReset(std::chrono::system_clock::from_time_t(static_cast<std::time_t>(now)),true);
         MaintainVaultDemand();
         VaultPeriod daily,weekly,special;
@@ -1926,7 +1946,8 @@ void MaintainVaultAutoAlarms(){
         // A verified empty Special period is also positive coverage. When
         // a period is unavailable, retain but suspend old automatic records.
         complete=coverage.account==account;
-        if(coverage.account==account)for(uint32_t i=0;i<3;++i){
+        if(complete)completed=std::move(coverage.completed);
+        if(enabled&&complete)for(uint32_t i=0;i<3;++i){
             const auto end=coverage.ends[i];
             if(!coverage.complete[i])complete=false;
             if(!LV::ReminderPeriodCurrent(coverage.admitted[i],end,now)){complete=false;continue;}
@@ -1939,8 +1960,9 @@ void MaintainVaultAutoAlarms(){
             }
         }
     }
-    // Manual reminders survive disable/account changes; suppressed objective
-    // identities remain durable. Unverified auto rows are not delivered.
+    // Explicit positive completion applies to both arm origins, even with
+    // Auto alarm disabled, and precedes the nonvisual reminder delivery pass.
+    VR::Reminders().CompleteObjectives(completed,now);
     VR::AutoAlarm().Sync(VR::Reminders(),std::move(candidates),now,account,complete);
 }
 
@@ -2091,7 +2113,9 @@ static void RenderClearsShared(bool showVault) {
         RenderClearsTabContent(dailyResetStr, weeklyResetStr);
 }
 void EndVaultViewDemand() {
-    if(AlterEgo::VaultReminderUI::AutoEnabled()&&AlterEgo::VaultReminderUI::Persistence().qualified)return; // independent alarm demand
+    namespace VR=AlterEgo::VaultReminderUI;
+    if(VR::AutoEnabled()&&VR::Persistence().qualified)return;
+    if(!VR::Reminders().Empty()&&VR::Reminders().HasBoundManual(GetEffectiveAccountName(),VR::Utc()))return; // independent reminder demand
     std::lock_guard<std::mutex> lock(g_ClearsMutex);
     g_VaultRetryIntent.EndDemand();
     g_LiveVaultDemand.End();g_LiveVaultEvidence={};g_LiveVaultCadence={};

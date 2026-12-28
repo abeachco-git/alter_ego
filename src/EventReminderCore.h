@@ -23,6 +23,19 @@ inline int MinimumSnoozeOffset(int64_t start,int64_t now){
     return -int(std::min<int64_t>(10,(start-now-1)/60));
 }
 inline int DefaultSnoozeOffset(int64_t start,int64_t now){return std::max(-5,MinimumSnoozeOffset(start,now));}
+// Objective identity is independent of event identity and arm origin.
+struct ObjectiveBinding {
+    std::string account;
+    uint32_t objective=0,period=0;
+    int64_t end=0;
+    bool Valid()const noexcept{return !account.empty()&&objective&&period<=2&&end>0;}
+    // ArenaNet daily reset is midnight; the Live period can use 23:59:59.
+    // Preserve independent non-calendar deadlines; normalize only this documented representation.
+    int64_t CanonicalEnd()const noexcept{return period==0&&end>0&&end<INT64_MAX&&end%86400==86399?end+1:end;}
+    bool operator==(const ObjectiveBinding& o)const noexcept{
+        return account==o.account&&objective==o.objective&&period==o.period&&CanonicalEnd()==o.CanonicalEnd();
+    }
+};
 struct Record {
     Occurrence event;
     Phase phase=Phase::Pending;
@@ -35,8 +48,22 @@ struct Record {
     uint32_t automaticObjective=0,automaticPeriod=0;
     int64_t automaticEnd=0;
     int selectedOffset=11; // transient; 11 means use smart default
+    std::vector<ObjectiveBinding> manualObjectives{};
+    bool standalone=false; // explicit unbound manual interest alongside scoped interests
+    ObjectiveBinding AutomaticBinding()const{return {automaticAccount,automaticObjective,automaticPeriod,automaticEnd};}
+    bool ManualInterest()const noexcept{return standalone||!manualObjectives.empty();}
+    bool Matches(const ObjectiveBinding& binding)const{
+        return std::find(manualObjectives.begin(),manualObjectives.end(),binding)!=manualObjectives.end()||
+            (!automaticAccount.empty()&&AutomaticBinding()==binding);
+    }
+    void ClearAutomatic(){automaticAccount.clear();automaticObjective=automaticPeriod=0;automaticEnd=0;autoAdmitted=true;}
     bool Visible()const noexcept{return autoAdmitted&&phase==Phase::Visible;}
 };
+inline bool CanAdvance(const Record& r,int64_t start){
+    if(r.standalone||(!r.ManualInterest()&&r.automaticAccount.empty()))return true;
+    if(r.automaticObjective&&start<r.automaticEnd)return true;
+    return std::any_of(r.manualObjectives.begin(),r.manualObjectives.end(),[&](const auto& b){return start<b.end;});
+}
 inline bool ValidStarts(const std::vector<int>& starts){
     return !starts.empty()&&std::all_of(starts.begin(),starts.end(),[](int m){return m>=0&&m<1440;});
 }
@@ -85,18 +112,93 @@ public:
             return r.event.label==label&&r.event.start==start&&r.phase!=Phase::Dismissed;
         });
     }
+    bool HasFor(const std::string& label,int64_t start,const ObjectiveBinding& binding)const{
+        if(!binding.Valid())return Has(label,start);
+        return std::any_of(records_.begin(),records_.end(),[&](const Record& r){
+            return r.event.label==label&&r.event.start==start&&r.phase!=Phase::Dismissed&&r.Matches(binding);
+        });
+    }
+    bool HasBoundManual(const std::string& account,int64_t now)const{
+        for(const auto& r:records_)if(r.phase!=Phase::Dismissed)
+            for(const auto& b:r.manualObjectives)if(b.account==account&&b.end>now)return true;
+        return false;
+    }
     bool Add(Occurrence event,int64_t now,const std::string& automaticAccount={},uint32_t objective=0,uint32_t period=0,int64_t end=0){
         if(!accepting_||now<=0||event.label.empty()||event.verified<=0||
            event.start<=now||event.start%60!=0||event.start-now>86400+Lead)return false;
         auto existing=Find(event.label,event.start);
         if(existing!=records_.end()){
+            if(!automaticAccount.empty()&&existing->phase!=Phase::Dismissed&&existing->automaticAccount.empty()){
+                const ObjectiveBinding binding{automaticAccount,objective,period,end};
+                if(!binding.Valid()||existing->Matches(binding))return false;
+                existing->automaticAccount=automaticAccount;existing->automaticObjective=objective;
+                existing->automaticPeriod=period;existing->automaticEnd=end;++mutationRevision_;return true;
+            }
             if(existing->phase!=Phase::Dismissed||!automaticAccount.empty())return false;
             records_.erase(existing);
         }
         Record record{std::move(event),Phase::Pending,0,0,automaticAccount};
         record.automaticObjective=objective;record.automaticPeriod=period;record.automaticEnd=end;
+        record.standalone=automaticAccount.empty();
         records_.push_back(std::move(record));++addedRevision_;++mutationRevision_;
         return true;
+    }
+    // Merge interests for a single occurrence; never produce duplicate popups.
+    bool AddManual(Occurrence event,int64_t now,const ObjectiveBinding& binding){
+        if(!accepting_||now<=0||event.label.empty()||event.verified<=0||event.start<=now||event.start%60!=0||
+           event.start-now>86400+Lead||!binding.Valid()||binding.end<=event.start)return false;
+        auto it=Find(event.label,event.start);
+        if(it!=records_.end()&&it->phase!=Phase::Dismissed){
+            if(std::find(it->manualObjectives.begin(),it->manualObjectives.end(),binding)!=it->manualObjectives.end())return false;
+            it->manualObjectives.push_back(binding);it->autoAdmitted=true;
+            ++mutationRevision_;return true;
+        }
+        if(!Add(std::move(event),now))return false;
+        auto& r=records_.back();r.standalone=false;r.manualObjectives.push_back(binding);
+        return true;
+    }
+    bool CancelFor(const std::string& label,int64_t start,const ObjectiveBinding& binding){
+        auto it=Find(label,start);
+        if(it==records_.end()||!it->Matches(binding))return false;
+        auto& rows=it->manualObjectives;
+        rows.erase(std::remove(rows.begin(),rows.end(),binding),rows.end());
+        if(!it->automaticAccount.empty()&&it->AutomaticBinding()==binding)it->ClearAutomatic();
+        if(!it->ManualInterest()&&it->automaticAccount.empty())records_.erase(it);
+        ++mutationRevision_;return true;
+    }
+    // Only explicit, qualified completion or the exact period's expiration
+    // removes an objective interest. Missing coverage is not completion.
+    void CompleteObjectives(const std::vector<ObjectiveBinding>& completed,int64_t now){
+        Reconcile([&](Record& r){
+            const auto finished=[&](const ObjectiveBinding& b){
+                return b.Valid()&&(b.end<=now||std::find(completed.begin(),completed.end(),b)!=completed.end());
+            };
+            const bool owned=r.ManualInterest()||!r.automaticAccount.empty();
+            auto& rows=r.manualObjectives;
+            rows.erase(std::remove_if(rows.begin(),rows.end(),finished),rows.end());
+            if(finished(r.AutomaticBinding()))r.ClearAutomatic();
+            return !owned||r.ManualInterest()||!r.automaticAccount.empty();
+        });
+    }
+    // Next is an explicit user request, but retains every objective identity.
+    bool Next(const Record& current,const Occurrence& event,int64_t now){
+        if(!accepting_||event.start<=now)return false;
+        const auto source=current; // Add may invalidate the source reference.
+        bool accepted=false;
+        if(source.standalone||(!source.ManualInterest()&&source.automaticAccount.empty())){
+            auto it=Find(event.label,event.start);
+            if(it!=records_.end()&&it->phase!=Phase::Dismissed){
+                if(!it->standalone){it->standalone=true;it->autoAdmitted=true;++mutationRevision_;}
+                accepted=true;
+            }else accepted=Add(event,now);
+        }
+        auto bind=[&](const ObjectiveBinding& b){
+            if(b.Valid()&&event.start<b.end)
+                accepted=AddManual(event,now,b)||HasFor(event.label,event.start,b)||accepted;
+        };
+        for(const auto& b:source.manualObjectives)bind(b);
+        bind(source.AutomaticBinding());
+        return accepted;
     }
     bool Cancel(const std::string& label,int64_t start){
         auto it=Find(label,start);if(it==records_.end())return false;
@@ -141,8 +243,11 @@ public:
         records_.erase(std::remove_if(records_.begin(),records_.end(),[&](Record& r){
             const auto verified=r.event.verified, end=r.automaticEnd;
             const bool hadLink=!r.event.waypoint.empty(),admitted=r.autoAdmitted;
+            const auto bindings=r.manualObjectives.size();
+            const bool automatic=!r.automaticAccount.empty();
             const bool keep=qualified(r);
-            changed|=end!=r.automaticEnd||verified!=r.event.verified||hadLink!=!r.event.waypoint.empty()||admitted!=r.autoAdmitted;
+            changed|=end!=r.automaticEnd||verified!=r.event.verified||hadLink!=!r.event.waypoint.empty()||admitted!=r.autoAdmitted||
+                bindings!=r.manualObjectives.size()||automatic!=!r.automaticAccount.empty();
             return !keep;
         }),records_.end());
         if(changed||records_.size()!=previous)++mutationRevision_;
