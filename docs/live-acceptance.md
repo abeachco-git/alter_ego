@@ -1,5 +1,9 @@
 # Live acceptance and regression scenarios
 
+## Live logout recovery — qualified DLL #1993; owner gameplay check pending
+
+- Rapidly switch several characters, including a same-character relogin and an ordinary map/spec transition. Confirm current demanded Live reads recover on the next eligible acquisition without inherited 30–300s delays; old-context replies must not publish or produce failure penalties. Check diagnostics again after opening Inventory. Preserve genuine structural suspension and stable-session backoff; no change to legitimate API reconciliation or source selection.
+
 ## Inventory acquisition coverage — qualified DLL #1987; owner gameplay/API Activity check pending
 
 - With ordinary Inventory browsing and qualified current Live Bank, Bags, Shared inventory, Wallet and Materials, inspect actual automatic HTTP activity over an eligible interval; complete positions and quantities and covered recorded balance keys must suppress redundant requests. Repeat with explicit zero/empty, unknown quantities, a genuine API-only currency/material key, binding/transfer filters, Live disabled and explicit Refresh. Selected API-only facts must keep their original source and age; the tooltip is not an HTTP activity log. No whole membership inference from a provider subset. Other consumers retain their independent operational requirements.
