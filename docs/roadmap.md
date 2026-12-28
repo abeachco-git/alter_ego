@@ -4,6 +4,8 @@ Outstanding engineering, investigations and proposals only. Record delivered che
 
 ## Approved engineering work
 
+- [ ] **Live logout recovery (owner approved 2026-12-28):** retire gameplay lease immediately on observed logout; a newly verified character session may retry transient read-unavailable failures without inherited backoff. Preserve structural suspensions, existing claim ownership, qualified evidence and API policy. Exact-commit qualification and private DLL delivery pending.
+
 - [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
 
 - [ ] **Vault refresh footer presentation (owner approved 2026-12-15):** restore the original shared activity label and daily/weekly/special freshness rows; preserve independent manual Live demand during API activity, existing API refresh status and retry details, and all acquisition/15-second cadence contracts. Exact-commit CI and verified DLL delivery pending.

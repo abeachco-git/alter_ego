@@ -114,6 +114,17 @@ public:
         for(unsigned i=1;i<entries_.size();++i)if(!entries_[i].suspended&&now<entries_[i].retry)bits|=uint64_t{1}<<i;
         return bits;
     }
+    // A newly verified gameplay session must not inherit ordinary unavailable
+    // read backoff. Preserve structural/malformed failures, action failures,
+    // historical diagnostics and in-flight ownership until the old call drains.
+    void RecoverGameplay(){
+        if(sharedSuspended_)return;
+        for(unsigned i=1;i<entries_.size();++i){
+            auto& e=entries_[i];
+            if((uint64_t{1}<<i)==GWL_CAP_FAST_LOAD||e.suspended||e.malformed||e.lastStatus!=GWL_UNAVAILABLE)continue;
+            e.consecutive=0;e.retry={};
+        }
+    }
     // Retire in-flight claims at a host management revision boundary without
     // discarding actual capability failures unless a new provider initializes.
     void RetireClaims(){for(auto& entry:entries_){if(entry.inFlight)entry.lastAttemptOutcome=GWL_CONTEXT_CHANGED;entry.inFlight=false;entry.admissionRequest=0;entry.hostAdmission=HostAdmission::NotTracked;}}

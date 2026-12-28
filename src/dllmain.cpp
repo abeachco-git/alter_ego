@@ -2203,16 +2203,19 @@ static void ObserveCharacterActivity(){
     namespace A=AlterEgo::CharacterActivity;
     static auto last=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
+    const auto* nexus=APIDefs?static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK)):nullptr;
+    // Invalidate on the existing render owner as soon as gameplay is lost.
+    // Only the ordinary one-second sampler below establishes a new lease.
+    if(!nexus||!nexus->IsGameplay)AlterEgo::Live::RuntimeHost::InvalidateGameplay();
     if(now-last<std::chrono::seconds(1))return;
     last=now;
     // Existing one-second owner cadence, independent of window visibility.
     AlterEgo::Background::Workers().ReapCompleted();
-    const auto* nexus=APIDefs?static_cast<const NexusLinkData_t*>(APIDefs->DataLink_Get(DL_NEXUS_LINK)):nullptr;
     const auto observeLoad=[&](const std::optional<AlterEgo::CharacterIdentity::Address>& active){
         const auto notice=g_PendingLoad.Observe(active,now);
         if(!notice.empty()&&APIDefs)APIDefs->GUI_SendAlert(notice.c_str());
     };
-    if(!nexus){observeLoad({});AlterEgo::Live::RuntimeHost::InvalidateGameplay();PollActiveLoadoutShortcut(false,std::nullopt);return;} // no reliable gameplay signal
+    if(!nexus){observeLoad({});PollActiveLoadoutShortcut(false,std::nullopt);return;} // no reliable gameplay signal
     const auto* identity=static_cast<const MumbleIdentity*>(APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY));
     std::string name;uint32_t spec=0;
     if(identity){

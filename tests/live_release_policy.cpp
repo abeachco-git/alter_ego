@@ -60,6 +60,66 @@ GWL_Status GWL_CALL ObservationWallet(uint32_t token,const GWL_Request* q,GWL_Re
     }
     return GWL_PARTIAL;
 }
+void QualifyLogoutRecovery(){
+    using namespace std::chrono;
+    using namespace AlterEgo::CharacterIdentity;
+    const auto now=GameplayContext::Clock::time_point{}+seconds(10);
+    Address a{"account-a","Hero",{3,{"2026-01-01T00:00:00Z","Guardian","Human"},1},7};
+    Address b=a;b.name="Another";b.binding.id=4;
+    GameplayContext gameplay;
+    FailurePolicy failures;
+    const auto observe=[&](const Address& address,uint32_t map,uint32_t spec,auto at){
+        bool fresh=false;
+        assert(gameplay.Observe(address,address.name,map,1,2,spec,at,&fresh));
+        if(fresh)failures.RecoverGameplay();
+        return fresh;
+    };
+    const auto fail=[&](uint64_t bit,auto at,GWL_Status status=GWL_UNAVAILABLE,bool malformed=false){
+        assert(failures.Claim(bit,at)==GWL_OK);
+        failures.Finish(bit,status,at,malformed);
+    };
+    assert(observe(a,10,0,now));
+    for(int i=0;i<3;++i){
+        fail(GWL_CAP_BUILD,now+seconds(i));
+        fail(GWL_CAP_BANK,now+seconds(i));
+        fail(GWL_CAP_WALLET,now+seconds(i),GWL_UNAVAILABLE,true);
+        fail(GWL_CAP_FAST_LOAD,now+seconds(i));
+    }
+    fail(GWL_CAP_EQUIPMENT,now+seconds(2),GWL_INCOMPATIBLE_LAYOUT);
+    const auto old=*gameplay.Current(now+seconds(2));
+    const auto previous=gameplay.Request(old,now+seconds(2));assert(previous);
+    assert(failures.Cooling(now+seconds(2))&GWL_CAP_BUILD);
+    gameplay.InvalidateChanged(a.name,11,1,2,0);
+    assert(!observe(a,11,0,now+seconds(3))); // map alone does not waive backoff
+    assert(failures.Admission(GWL_CAP_BUILD,now+seconds(3))==GWL_BUSY);
+    gameplay.Invalidate();
+    assert(!gameplay.Current(now+seconds(3))&&!gameplay.Request(old,now+seconds(3)));
+    assert(observe(a,11,0,now+seconds(4))); // same-character relogin
+    assert(!gameplay.Matches(previous->context,now+seconds(4)));
+    assert(failures.Admission(GWL_CAP_BUILD,now+seconds(4))==GWL_OK);
+    assert(failures.Admission(GWL_CAP_BANK,now+seconds(4))==GWL_OK);
+    assert(failures.Admission(GWL_CAP_EQUIPMENT,now+seconds(4))==GWL_INCOMPATIBLE_LAYOUT);
+    assert(failures.Admission(GWL_CAP_WALLET,now+seconds(4))==GWL_BUSY);
+    assert(failures.Admission(GWL_CAP_FAST_LOAD,now+seconds(4))==GWL_BUSY);
+    assert(!(failures.Accepted()&GWL_CAP_BUILD));
+    assert(Health::Entry(failures.Entries(),GWL_CAP_BUILD).lastFailure==now+seconds(2));
+    // A direct switch also clears the prior character's ordinary failures.
+    for(int i=0;i<3;++i)fail(GWL_CAP_BANK,now+seconds(4+i));
+    assert(failures.Admission(GWL_CAP_BANK,now+seconds(6))==GWL_BUSY);
+    assert(failures.Claim(GWL_CAP_BUILD,now+seconds(6))==GWL_OK);
+    const auto stale=*gameplay.Current(now+seconds(6));
+    assert(observe(b,11,0,now+seconds(7)));
+    assert(!gameplay.Matches(stale.wire,now+seconds(7)));
+    assert(failures.Admission(GWL_CAP_BANK,now+seconds(7))==GWL_OK);
+    assert(failures.Admission(GWL_CAP_BUILD,now+seconds(7))==GWL_BUSY); // old lease still owns the claim
+    failures.Finish(GWL_CAP_BUILD,GWL_CONTEXT_CHANGED,now+seconds(7));
+    for(int i=0;i<3;++i)fail(GWL_CAP_BUILD,now+seconds(7+i));
+    assert(failures.Admission(GWL_CAP_BUILD,now+seconds(9))==GWL_BUSY);
+    assert(!observe(b,11,0,now+seconds(9)));
+    assert(failures.Admission(GWL_CAP_BUILD,now+seconds(9))==GWL_BUSY);
+    fail(GWL_CAP_BANK,now+seconds(9),GWL_INCOMPATIBLE_SHARED_LAYOUT);
+    failures.RecoverGameplay();assert(failures.SharedSuspended());
+}
 void QualifyGameplayContext(){
     using Clock=GameplayContext::Clock;
     const auto now=Clock::time_point{}+std::chrono::seconds(10);
@@ -699,6 +759,7 @@ void QualifyInterface(){
     ExtendedHostFixture::Check(v4,q);
     ManualFixture::Check(q);
     QualifyGameplayContext();
+    QualifyLogoutRecovery();
 }
 } // namespace
 int case_live_release_policy(int,char**){

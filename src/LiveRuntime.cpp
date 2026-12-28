@@ -1308,7 +1308,9 @@ void ObserveGameplay(const std::optional<CharacterIdentity::Address>& address,co
                     state->gameplay.Invalidate();state->location.Cancel();return;
                 }
                 const auto now=Clock::now();
-                state->gameplay.Observe(address,name,map,profession,race,specialization,now);
+                bool newAcquisitionSession=false;
+                state->gameplay.Observe(address,name,map,profession,race,specialization,now,&newAcquisitionSession);
+                if(newAcquisitionSession)state->failures.RecoverGameplay();
                 const auto sample=state->gameplay.Current(now);
                 if(sample)state->location.Reconcile(*sample,state->managementRevision,now);
                 else state->location.Cancel();

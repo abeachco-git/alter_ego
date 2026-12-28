@@ -76,6 +76,9 @@ public:
     };
 private:
     Sample sample_{};
+    // Preserve the acquisition session across map/spec-only fences and sample expiry.
+    std::optional<CharacterIdentity::Address> acquisitionAddress_;
+    void InvalidateSample(){valid_=false;sample_=Sample{};}
     // Historical account binding, not permission to acquire without gameplay.
     std::string establishedAccount_;
     uint64_t establishedCredentials_=0;
@@ -83,7 +86,7 @@ private:
     uint64_t generation_=0,request_=0;
     bool exhausted_=false;
 public:
-    void Invalidate(){valid_=false;sample_=Sample{};}
+    void Invalidate(){InvalidateSample();acquisitionAddress_.reset();}
     void ReconcileCredentials(uint64_t credentials){
         if(establishedCredentials_&&establishedCredentials_!=credentials){
             establishedAccount_.clear();establishedCredentials_=0;Invalidate();
@@ -100,7 +103,8 @@ public:
     // map/spec transitions and loss followed by recovery of the same name.
     bool Observe(const std::optional<CharacterIdentity::Address>& address,
         const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t spec,
-        Clock::time_point now){
+        Clock::time_point now,bool* newAcquisitionSession=nullptr){
+        if(newAcquisitionSession)*newAcquisitionSession=false;
         if(exhausted_||!address||address->name!=name||
            !CharacterIdentity::Text(name,GWL_NAME_BYTES-1)||!CharacterIdentity::Text(address->account)||
            address->binding.id<=0||address->binding.revision<=0||!address->credentialGeneration||
@@ -127,14 +131,18 @@ public:
         std::memcpy(next.wire.character,name.data(),name.size());
         if(!gwl_contract::context(next.wire)){Invalidate();return false;}
         establishedAccount_=address->account;establishedCredentials_=address->credentialGeneration;
-        sample_=std::move(next);valid_=true;return true;
+        const bool newSession=!acquisitionAddress_||!CharacterIdentity::SameAddress(*acquisitionAddress_,*address);
+        if(newSession)acquisitionAddress_=*address;
+        sample_=std::move(next);valid_=true;
+        if(newAcquisitionSession)*newAcquisitionSession=newSession;
+        return true;
     }
     // An identity event may invalidate immediately, but only the existing
     // gameplay sampler can establish a fresh, registry-qualified context.
     void InvalidateChanged(const std::string& name,uint32_t map,uint32_t profession,uint32_t race,uint32_t spec){
-        if(valid_&&(sample_.address.name!=name||sample_.wire.map_id!=map||
-           sample_.wire.profession!=profession||sample_.wire.race!=race||
-           sample_.specialization!=spec))Invalidate();
+        if(acquisitionAddress_&&acquisitionAddress_->name!=name)Invalidate();
+        else if(valid_&&(sample_.wire.map_id!=map||sample_.wire.profession!=profession||
+           sample_.wire.race!=race||sample_.specialization!=spec))InvalidateSample();
     }
     bool Ready(Clock::time_point now)const{
         return valid_&&now>=sample_.sampled&&now-sample_.sampled<=std::chrono::seconds(2);
