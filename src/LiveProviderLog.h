@@ -19,7 +19,7 @@ inline bool Digits(std::string_view s,uint64_t& value){
     return r.ec==std::errc{}&&r.ptr==s.data()+s.size();
 }
 inline bool Token(std::string_view& remaining,std::string_view prefix,std::string_view& value){
-    if(!remaining.starts_with(prefix))return false;
+    if(remaining.substr(0,prefix.size())!=prefix)return false;
     remaining.remove_prefix(prefix.size());
     const auto split=remaining.find(' ');
     value=remaining.substr(0,split);
