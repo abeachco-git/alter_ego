@@ -13,9 +13,10 @@ inline Json Encode(const State& state){
     for(const auto& r:state.Records()){
         records.push_back({{"label",r.event.label},{"map",r.event.map},{"waypoint",r.event.waypoint},
             {"start",r.event.start},{"verified",r.event.verified},
-            {"phase",r.phase==Phase::Pending?"pending":r.phase==Phase::Visible?"visible":"snoozed"},
+            {"phase",r.phase==Phase::Pending?"pending":r.phase==Phase::Visible?"visible":r.phase==Phase::Snoozed?"snoozed":"dismissed"},
             {"snooze_utc",r.snoozeUntilUtc},{"automatic_account",r.automaticAccount},
-            {"urgent_delivered",r.urgentDelivered}});
+            {"urgent_delivered",r.urgentDelivered},{"snooze_duration",r.snoozeDuration},
+            {"automatic_objective",r.automaticObjective},{"automatic_period",r.automaticPeriod},{"automatic_end",r.automaticEnd}});
     }
     return records;
 }
@@ -31,7 +32,7 @@ inline int64_t DurableInteger(const Json& v){
 // five-minute warning remains eligible.
 inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotonic){
     if(!records.is_array()||records.size()>4096||utc<=0||
-       monotonic>INT64_MAX-SnoozeDelay)throw std::runtime_error("Invalid event reminder preferences");
+       monotonic>INT64_MAX-MaxSnoozeDelay)throw std::runtime_error("Invalid event reminder preferences");
     std::vector<Record> restored;std::set<std::pair<std::string,int64_t>> identities;
     for(const auto& v:records){
         if(!v.is_object())throw std::runtime_error("Invalid event reminder record");
@@ -43,6 +44,13 @@ inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotoni
         r.snoozeUntilUtc=DurableInteger(v.at("snooze_utc"));
         r.automaticAccount=v.value("automatic_account",std::string{});
         r.autoAdmitted=r.automaticAccount.empty();
+        const auto objective=DurableInteger(v.value("automatic_objective",Json(0)));
+        const auto period=DurableInteger(v.value("automatic_period",Json(0)));
+        r.automaticEnd=DurableInteger(v.value("automatic_end",Json(0)));
+        if(objective>UINT32_MAX||period>2||(objective==0)!=(r.automaticEnd==0)||
+           (objective!=0&&(r.automaticAccount.empty()||r.automaticEnd<=r.event.start)))
+            throw std::runtime_error("Invalid automatic reminder identity");
+        r.automaticObjective=static_cast<uint32_t>(objective);r.automaticPeriod=static_cast<uint32_t>(period);
         // Legacy records had no separate five-minute alert. A restored
         // visible occurrence can receive that new warning once, if due.
         if(v.contains("urgent_delivered")&&!v.at("urgent_delivered").is_boolean())
@@ -52,19 +60,23 @@ inline bool Decode(State& state,const Json& records,int64_t utc,int64_t monotoni
         if(phase=="pending")r.phase=Phase::Pending;
         else if(phase=="visible")r.phase=Phase::Visible;
         else if(phase=="snoozed")r.phase=Phase::Snoozed;
+        else if(phase=="dismissed")r.phase=Phase::Dismissed;
         else throw std::runtime_error("Invalid event reminder phase");
+        r.snoozeDuration=DurableInteger(v.value("snooze_duration",Json(r.phase==Phase::Snoozed?SnoozeDelay:0)));
         if(r.event.label.empty()||r.event.label.size()>1024||r.event.map.size()>1024||
            r.automaticAccount.size()>1024||r.event.waypoint.size()>128||(!r.event.waypoint.empty()&&!WikiEvents::DecodeLocation(r.event.waypoint))||
            !r.event.start||r.event.start%60||!r.event.verified||
            !identities.emplace(r.event.label,r.event.start).second||
-           (r.phase==Phase::Snoozed?(r.snoozeUntilUtc<=0||r.snoozeUntilUtc>=r.event.start):r.snoozeUntilUtc!=0))
+           (r.phase==Phase::Snoozed?(r.snoozeUntilUtc<=0||r.event.start>INT64_MAX-600||r.snoozeUntilUtc>r.event.start+600||r.snoozeDuration<=0||r.snoozeDuration>MaxSnoozeDelay):r.snoozeUntilUtc!=0||r.snoozeDuration!=0))
             throw std::runtime_error("Invalid event reminder evidence");
-        if(r.event.start<=utc)continue;
+        if(r.event.start<=utc&&(r.phase==Phase::Pending||r.phase==Phase::Dismissed||
+           (!r.automaticAccount.empty()&&!r.automaticObjective)))continue;
+        if(r.automaticEnd&&r.automaticEnd<=utc)continue;
         // An elapsed snooze is due on the first tick. Rebase remaining time
         // onto the new process clock; a wall-clock rollback cannot extend it
-        // beyond the original five-minute snooze.
+        // beyond the original snooze duration.
         if(r.phase==Phase::Snoozed)
-            r.snoozeUntil=monotonic+std::clamp<int64_t>(r.snoozeUntilUtc-utc,0,SnoozeDelay);
+            r.snoozeUntil=monotonic+std::clamp<int64_t>(r.snoozeUntilUtc-utc,0,r.snoozeDuration);
         restored.push_back(std::move(r));
     }
     const bool pruned=restored.size()!=records.size();

@@ -36,6 +36,11 @@ public:
             else if(!off&&it!=suppressed_.end()){suppressed_.erase(it);++revision_;}
         }
     }
+    void Disarm(const EventReminder::Record& r){
+        if(!r.automaticObjective){SetSuppressed(r.event.label,true);return;}
+        const Key key{r.automaticAccount,r.event.label,r.automaticObjective,r.automaticPeriod,r.automaticEnd};
+        if(!Suppressed(key)){suppressed_.push_back(key);++revision_;}
+    }
     // Only caller-qualified current objective snapshots supply candidates.
     // No alarm is inferred from absent or stale period coverage.
     void Sync(EventReminder::State& reminders,std::vector<Candidate> candidates,int64_t now,
@@ -46,15 +51,28 @@ public:
             [&](const Key& k){return k.end<=now;}),suppressed_.end());
         if(before!=suppressed_.size())++revision_;
         current_=std::move(candidates);
+        const auto allowedKey=[&](const Candidate& c){
+            return enabled&&c.key.end>now&&!Suppressed(c.key);
+        };
         const auto allowed=[&](const Candidate& c){
-            return enabled&&c.key.end>now&&c.event.start>now&&c.event.start<c.key.end&&!Suppressed(c.key);
+            return allowedKey(c)&&c.event.start>now&&c.event.start<c.key.end;
         };
         reminders.Reconcile([&](EventReminder::Record& r){
             if(r.automaticAccount.empty())return true;
-            if(!enabled||r.event.start<=now||(!account.empty()&&r.automaticAccount!=account))return false;
+            if(!enabled||(!account.empty()&&r.automaticAccount!=account)||
+               (r.automaticEnd&&r.automaticEnd<=now))return false;
+            const bool past=r.event.start<=now;
+            if(past&&(r.phase==EventReminder::Phase::Pending||r.phase==EventReminder::Phase::Dismissed||!r.automaticObjective))return false;
+            const Key key{r.automaticAccount,r.event.label,r.automaticObjective,r.automaticPeriod,r.automaticEnd};
+            if(r.automaticObjective&&Suppressed(key))return false;
             r.autoAdmitted=std::any_of(current_.begin(),current_.end(),[&](const Candidate& c){
-                return allowed(c)&&c.key.account==r.automaticAccount&&
-                    c.event.label==r.event.label&&c.event.start==r.event.start;
+                if(!allowedKey(c)||c.key.account!=r.automaticAccount||c.key.label!=r.event.label)return false;
+                if(r.automaticObjective&&!(key==c.key))return false;
+                if(!past&&c.event.start!=r.event.start)return false;
+                if(!r.automaticObjective){
+                    r.automaticObjective=c.key.objective;r.automaticPeriod=c.key.period;r.automaticEnd=c.key.end;
+                }
+                return true;
             });
             // A complete current snapshot proves disappearance/completion.
             // Missing coverage suspends admission without losing saved snooze
@@ -62,7 +80,7 @@ public:
             return r.autoAdmitted||!complete;
         });
         for(const auto& c:current_)if(allowed(c))
-            reminders.Add(c.event,now,c.key.account);
+            reminders.Add(c.event,now,c.key.account,c.key.objective,c.key.period,c.key.end);
     }
 };
 }

@@ -227,20 +227,21 @@ int case_vault_assistance(int, char**) {
     tick(start-601,0);assert(sounds==0);
     tick(start-600,1);assert(sounds==2);
     tick(start-599,2);assert(sounds==2);
-    assert(reminders.Snooze("Example event",start,start-599,2));
-    tick(start-500,301);assert(sounds==2);
+    assert(reminders.Snooze("Example event",start,start-599,2,-5));
+    tick(start-500,300);assert(sounds==2);
     tick(start-299,302);assert(sounds==4); // snooze expiry plus other visible event's urgent warning
-    assert(!reminders.Snooze("Example event",start,start-299,302));
-    assert(!reminders.Snooze("Other event",start,start-300,302));
+    assert(!reminders.Snooze("Example event",start,start-299,302,-5));
+    assert(!reminders.Snooze("Other event",start,start-300,302,-5));
     assert(reminders.Cancel("Other event",start));
     // Clock rollback cannot duplicate a previously delivered occurrence.
     tick(start-900,303);assert(sounds==4);
-    tick(start,304);assert(!reminders.Has("Example event",start));
+    tick(start,304);assert(reminders.Has("Example event",start));
+    assert(reminders.Cancel("Example event",start));
     assert(reminders.Has("Example event",14400));
     assert(reminders.Add({"Immediate","","",start+60,100},start));
     reminders.Tick(start,305,silent);
     assert(reminders.Records().back().phase==R::Phase::Visible);
-    reminders.DismissVisible();assert(!reminders.Has("Immediate",start+60));
+    reminders.DismissVisible(start);assert(!reminders.Has("Immediate",start+60));
     assert(reminders.Add({"Missed","","",start+60,100},start));
     tick(start+60,366);assert(sounds==4&&!reminders.Has("Missed",start+60));
     R::Record rec{{"Example event","","",14400,100}};
@@ -273,9 +274,9 @@ int case_vault_assistance(int, char**) {
     reminders.StartSession();assert(reminders.Empty());
     assert(reminders.Add({"Fresh","","",start+720,100},start));
     reminders.Tick(start+120,0,silent);
-    assert(reminders.Snooze("Fresh",start+720,start+120,0));
+    assert(reminders.Snooze("Fresh",start+720,start+120,0,-5));
     reminders.Tick(start+150,300,silent);
-    assert(reminders.Snooze("Fresh",start+720,start+150,300));
+    assert(reminders.Snooze("Fresh",start+720,start+150,300,-5));
     reminders.Shutdown();assert(reminders.Empty());
     reminders.StartSession();
     const auto added=reminders.AddedRevision();
@@ -294,21 +295,22 @@ int case_vault_assistance(int, char**) {
     assert(before.Add({"Visible","","",start,100},now));
     assert(before.Add({"Expired","","",start-540,100},now));
     before.Tick(start-599,10000,silent);
-    assert(before.Snooze("Snoozed",start,start-599,10000));
+    assert(before.Snooze("Snoozed",start,start-599,10000,-5));
     const auto persisted=R::Encode(before);
-    R::State after;assert(R::Decode(after,persisted,start-500,7));
-    assert(after.Has("Pending",start+1200)&&after.Has("Visible",start)&&!after.Has("Expired",start-540));
+    R::State after;assert(!R::Decode(after,persisted,start-500,7));
+    assert(after.Has("Pending",start+1200)&&after.Has("Visible",start)&&after.Has("Expired",start-540));
     int resumed=0;auto resume=[&]{++resumed;};
     after.Tick(start-500,7,resume);assert(resumed==0);
-    after.Tick(start-300,207,resume);assert(resumed==1); // visible only, snoozed stays silent
-    after.Tick(start-299,208,resume);assert(resumed==2); // coalesced urgent snooze expiry
+    after.Tick(start-301,206,resume);assert(resumed==0);
+    after.Tick(start-300,207,resume);assert(resumed==2); // visible plus snooze expiry
     assert(after.Cancel("Pending",start+1200));
-    after.DismissVisible();assert(after.Empty());
-    R::State cleared;assert(!R::Decode(cleared,R::Encode(after),start-299,0)&&cleared.Empty());
+    after.DismissVisible(start-299);assert(!after.Has("Visible",start)&&!after.Has("Snoozed",start));
+    R::State cleared;assert(!R::Decode(cleared,R::Encode(after),start-299,0)&&!cleared.Has("Visible",start));
+    cleared.Tick(start,300,silent);assert(cleared.Empty());
     R::State pending;assert(pending.Add({"Late","","",start,100},now));
     R::State late;assert(!R::Decode(late,R::Encode(pending),start-100,0));
     late.Tick(start-100,0,resume);assert(resumed==3);
-    R::State elapsed;assert(R::Decode(elapsed,persisted,start-200,0));
+    R::State elapsed;assert(!R::Decode(elapsed,persisted,start-200,0));
     elapsed.Tick(start-200,0,resume);assert(resumed==5); // one due warning and one elapsed snooze
     auto invalid=persisted;invalid[0]["start"]=-1;
     bool reminderRestoreRejected=false;try{R::Decode(elapsed,invalid,start-200,0);}catch(...){reminderRestoreRejected=true;}
@@ -330,7 +332,7 @@ int case_vault_assistance(int, char**) {
         assert(!R::Decode(restoredWarning,R::Encode(warning),start-299,0));
         restoredWarning.Tick(start-299,0,play);assert(count==2);
         assert(restoredWarning.Records().front().urgentDelivered);
-        restoredWarning.DismissVisible();restoredWarning.Tick(start-100,199,play);assert(count==2);
+        restoredWarning.DismissVisible(start-299);restoredWarning.Tick(start-100,199,play);assert(count==2);
         R::State lateWarning;
         assert(lateWarning.Add({"Late warning","","",start,100},start-200));
         lateWarning.Tick(start-200,0,play);assert(count==3);
@@ -410,6 +412,54 @@ int case_vault_assistance(int, char**) {
         assert(SpecificScheduled("Complete a Meta-Event or Events in Cantha",Match("Complete a Meta-Event or Events in Cantha","PvE")).empty());
         assert(SpecificScheduled("Defeat the Fire Elemental World Boss",Match("Defeat the Fire Elemental World Boss","PvE")).size()==1);
     }
+    // Event-relative targets, including after-start snoozes, persist across
+    // restart. Dismissal is occurrence-local, not an objective suppression.
+    {
+        assert(R::DefaultSnoozeOffset(start,start-600)==-5);
+        assert(R::DefaultSnoozeOffset(start,start-240)==-3);
+        assert(R::DefaultSnoozeOffset(start,start)==1);
+        assert(R::DefaultSnoozeOffset(start,start+180)==4);
+        assert(R::DefaultSnoozeOffset(start,start+600)==11);
+        R::State events;assert(events.Add({"Late","","",start,100},now));
+        int count=0;auto play=[&]{++count;};
+        events.Tick(start-240,0,play);assert(count==1);
+        assert(events.Snooze("Late",start,start-240,0,3));
+        events.Tick(start,240,play);assert(count==1&&!events.Records().front().Visible());
+        R::State restored;
+        assert(!R::Decode(restored,R::Encode(events),start+60,100));
+        restored.Tick(start+179,219,play);assert(count==1);
+        restored.Tick(start+180,220,play);assert(count==2&&restored.Records().front().Visible());
+        restored.Tick(start+600,640,play);assert(count==2&&restored.Has("Late",start));
+        assert(!restored.Snooze("Late",start,start+600,640,10));
+        restored.DismissVisible(start+600);assert(restored.Empty());
+        namespace A=AlterEgo::VaultAutoAlarm;
+        A::Policy policy;policy.enabled=true;
+        A::Candidate candidate{{"Account","Auto",42,0,start+86400},{"Auto","","",start,100}};
+        events.StartSession();policy.Sync(events,{candidate},start-600);
+        events.Tick(start-600,0,silent);
+        events.DismissVisible(start-599);assert(!events.Has("Auto",start));
+        R::State dismissed;assert(!R::Decode(dismissed,R::Encode(events),start-598,0));
+        policy.Sync(dismissed,{candidate},start-598);
+        assert(!dismissed.Has("Auto",start)&&policy.Suppressed().empty());
+        candidate.event.start=start+3600;
+        policy.Sync(dismissed,{candidate},start);
+        assert(dismissed.Has("Auto",start+3600));
+        dismissed.Tick(start+3000,3000,silent);
+        assert(dismissed.Snooze("Auto",start+3600,start+3000,3000,5));
+        candidate.event.start=0; // last occurrence before reset
+        policy.Sync(dismissed,{candidate},start+3600);
+        dismissed.Tick(start+3900,3900,silent);
+        assert(dismissed.Records().front().Visible());
+        policy.Disarm(dismissed.Records().front());
+        policy.Sync(dismissed,{candidate},start+3901);
+        assert(dismissed.Empty()&&policy.Suppressed().size()==1);
+        W::Snapshot schedule;schedule.timers["Next"]={int(start/60%1440)};
+        schedule.evidence["Next"].verified=100;
+        auto next=NextReminder({"Next","","",start,100},schedule,start-240);
+        assert(next&&next->start==start+86400);
+        schedule.evidence["Next"].verified=99;
+        assert(!NextReminder({"Next","","",start,100},schedule,start-240));
+    }
     // Only visible, unexpired occurrences contribute to the shared urgency.
     R::State urgency;
     assert(urgency.Add({"Soon","","",start,100},now));
@@ -420,7 +470,7 @@ int case_vault_assistance(int, char**) {
     assert(!urgency.UrgentVisible(start-301));
     assert(urgency.UrgentVisible(start-300)&&urgency.UrgentVisible(start-1));
     assert(!urgency.UrgentVisible(start)); // expired cannot control the frame
-    assert(urgency.Snooze("Soon",start,start-599,2));
+    assert(urgency.Snooze("Soon",start,start-599,2,-5));
     assert(!urgency.UrgentVisible(start-300)); // snoozed is not visible
     urgency.Tick(start-299,302,silent);
     assert(urgency.UrgentVisible(start-299));

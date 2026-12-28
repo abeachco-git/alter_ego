@@ -302,12 +302,29 @@ inline Options SpecificScheduled(const std::string& title,Options options){
 // Use the same named-event matching and schedule qualification as manual
 // controls; an automatic occurrence must additionally precede the objective's
 // applicable period end. No API or Live source condition belongs here.
-inline std::optional<EventReminder::Occurrence> AutomaticOccurrence(const std::string& title,Options options,int64_t utc,int64_t end){
+inline std::optional<EventReminder::Occurrence> AutomaticSchedule(const std::string& title,Options options,int64_t utc,int64_t end){
     auto specific=SpecificScheduled(title,std::move(options));
     if(specific.empty())return {};
     const auto& d=specific.front();
     const auto start=QualifiedReminderStart(d,utc);
-    if(!start||start>=end)return {};
-    return EventReminder::Occurrence{d.label,d.map,WikiEvents::DecodeLocation(d.link)?d.link:std::string{},start,d.scheduleVerified};
+    if(!d.scheduleVerified||!EventReminder::ValidStarts(d.starts))return {};
+    return EventReminder::Occurrence{d.label,d.map,WikiEvents::DecodeLocation(d.link)?d.link:std::string{},start<end?start:0,d.scheduleVerified};
+}
+inline std::optional<EventReminder::Occurrence> AutomaticOccurrence(const std::string& title,Options options,int64_t utc,int64_t end){
+    auto occurrence=AutomaticSchedule(title,std::move(options),utc,end);
+    return occurrence&&occurrence->start?occurrence:std::nullopt;
+}
+inline std::optional<EventReminder::Occurrence> NextReminder(const EventReminder::Occurrence& e,const WikiEvents::Snapshot& snapshot,int64_t now){
+    const auto t=snapshot.timers.find(e.label);
+    const auto v=snapshot.evidence.find(e.label);
+    if(t==snapshot.timers.end()||v==snapshot.evidence.end()||v->second.verified<e.verified||
+       !EventReminder::ValidStarts(t->second)||std::max(now,e.start)==INT64_MAX)return {};
+    Destination d{e.label,e.map,e.waypoint,"",-1,0,t->second};
+    d.scheduleVerified=v->second.verified;
+    const auto base=std::max(now,e.start);
+    auto start=QualifiedReminderStart(d,base);
+    if(!start)start=QualifiedReminderStart(d,base+1);
+    if(!start||start-now>86400+EventReminder::Lead)return {};
+    return EventReminder::Occurrence{e.label,e.map,e.waypoint,start,d.scheduleVerified};
 }
 } }

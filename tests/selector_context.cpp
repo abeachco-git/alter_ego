@@ -1181,11 +1181,6 @@ int case_selector_context(int, char**) {
             if(linked){
                 const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
                 whisperHit=ImVec2((a.x+b.x)*.5f,(a.y+b.y)*.5f);
-                SameLineIfActionFits("Snooze 5m");
-                AlterEgo::UI::Button("Snooze 5m",ImVec2(0,h));
-                assert(std::abs(ImGui::GetItemRectMin().y-cursor.y)<1.f);
-                SameLineIfActionFits("Dismiss");
-                AlterEgo::UI::Button("Dismiss",ImVec2(0,h));
                 assert(std::abs(ImGui::GetItemRectMin().y-cursor.y)<1.f);
             }else assert(ImGui::GetCursorScreenPos().y==cursor.y);
             ImGui::End();ImGui::Render();

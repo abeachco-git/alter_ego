@@ -16,15 +16,10 @@ inline bool SetManual(const VaultAssist::Destination& d,int64_t start,int64_t no
     AutoAlarm().SetSuppressed(d.label,!armed);
     return true;
 }
-inline void Dismiss(const std::string& label,int64_t start){
-    // Copy identity before Cancel invalidates its vector element.
-    AutoAlarm().SetSuppressed(label,true);
-    Reminders().Cancel(label,start);
-}
-inline void DismissAllVisible(){
-    for(const auto& r:Reminders().Records())if(r.Visible())
-        AutoAlarm().SetSuppressed(r.event.label,true);
-    Reminders().DismissVisible();
+inline void Disarm(const EventReminder::Record& record){
+    const auto event=record.event;
+    AutoAlarm().Disarm(record);
+    Reminders().Cancel(event.label,event.start);
 }
 // Only the admission flag crosses threads; callback drain fences all ordinary state.
 inline std::atomic<bool>& Closing(){static std::atomic<bool> closing{true};return closing;}
@@ -198,12 +193,14 @@ inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
         ImGuiWindowFlags_NoNav|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoBringToFrontOnFocus|
         ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings;
     bool open=true;
+    const auto snapshot=WikiEvents::Get();
     if(UI::BeginAttentionWindow("Event Reminders##AE_EventReminders",&open,flags,UI::BackgroundRole::Protected)){
         const auto pos=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();
         const bool interacting=ImGui::IsMouseHoveringRect(pos,ImVec2(pos.x+size.x,pos.y+size.y),false)||
             (ImGui::IsWindowFocused()&&ImGui::IsMouseDown(ImGuiMouseButton_Left));
         const bool urgent=state.UrgentVisible(now);
-        const double interval=urgent?EventReminder::UrgentAttentionInterval:EventReminder::NormalAttentionInterval;
+        const bool upcoming=std::any_of(state.Records().begin(),state.Records().end(),[&](const auto& record){return record.Visible()&&record.event.start>now;});
+        const double interval=urgent?EventReminder::UrgentAttentionInterval:upcoming?EventReminder::NormalAttentionInterval:std::numeric_limits<double>::infinity();
         UI::DrawWindowAttentionFrame(Attention().Update(AttentionSeconds(),open,interacting,interval),
             urgent?UI::DestructiveText:UI::WarningText,urgent);
         // Each row has independent actions. Closing the notification window
@@ -217,22 +214,65 @@ inline void RenderVisible(int64_t now,const Copy& copy,const Whisper& whisper){
             first=false;
             ImGui::PushID(e.label.c_str());
             ImGui::PushID(static_cast<int>(e.start%2147483647));
-            ImGui::TextColored(UI::TooltipTitle,"%s",e.label.c_str());
-            ImGui::TextColored(UI::WarningText,"Starts %s",VaultAssist::Countdown(static_cast<int>(std::max<int64_t>(0,std::min<int64_t>(86400,e.start-now)))).c_str());
-            if(!e.map.empty())ImGui::TextDisabled("%s",e.map.c_str());
-            if(LocationActions(e.waypoint,copy,whisper))UI::SameLineIfActionFits("Snooze 5m");
-            const auto actionSize=ImVec2(0,ImGui::GetFrameHeight());
-            const bool snooze=UI::AvailableActionButton("Snooze 5m",UI::ButtonRole::Standard,
-                e.start-now>EventReminder::SnoozeDelay,"Five minutes or less remain before the event starts.",actionSize);
-            UI::SameLineIfActionFits("Dismiss");
-            const bool dismiss=UI::Button("Dismiss",actionSize);
+            // One bounded location line, with the native link actions on its right.
+            const bool linked=bool(WikiEvents::DecodeLocation(e.waypoint));
+            const float h=ImGui::GetFrameHeight(), gap=ImGui::GetStyle().ItemSpacing.x;
+            const float available=ImGui::GetContentRegionAvail().x;
+            const float labelWidth=std::max(1.f,available-(linked?2*(h+gap):0.f));
+            const auto label=e.map.empty()?e.label:e.label+" - "+e.map;
+            const auto pos=ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(labelWidth,h));
+            UI::DrawEllipsizedText(ImGui::GetWindowDrawList(),
+                ImVec2(pos.x,pos.y+(h-ImGui::GetTextLineHeight())*.5f),ImVec2(pos.x+labelWidth,pos.y+h),
+                ImGui::GetColorU32(UI::TooltipTitle),label);
+            UI::ClippedTextHint(ImGui::IsItemHovered(),label,labelWidth);
+            if(linked){ImGui::SameLine();LocationActions(e.waypoint,copy,whisper);}
+            const auto remaining=e.start-now;
+            if(remaining>0)ImGui::TextColored(UI::WarningText,"Scheduled start %s",VaultAssist::Countdown(static_cast<int>(std::min<int64_t>(86400,remaining))).c_str());
+            else if(!remaining)ImGui::TextUnformatted("Scheduled start now");
+            else ImGui::TextDisabled("Scheduled start %lldm ago",static_cast<long long>((-remaining)/60));
+            // Compact inline offset/action strip; allow wrapping only on narrow
+            // displays or unusually large fonts, without shrinking hit targets.
+            const auto next=VaultAssist::NextReminder(e,*snapshot,now);
+            int offset=state.SnoozeOffset(r,now);
+            const int minimum=EventReminder::MinimumSnoozeOffset(e.start,now);
+            using Role=UI::ButtonRole;
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(4.f,ImGui::GetStyle().ItemSpacing.y));
+            if(UI::AvailableActionButton("-##offset",Role::Compact,offset>minimum&&offset<=10,"No earlier future minute.")){
+                --offset;state.SelectOffset(e.label,e.start,offset);
+            }
+            ImGui::SameLine();
+            const std::string target=offset>10?"Unavailable":offset==0?"At start":
+                std::to_string(std::abs(offset))+(offset<0?"m before":"m after");
+            ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(target.c_str());
+            if(ImGui::IsItemHovered())UI::Hint("Reminder time relative to the scheduled start");
+            ImGui::SameLine();
+            if(UI::AvailableActionButton("+##offset",Role::Compact,offset<10,"Maximum is 10 minutes after scheduled start.")){
+                ++offset;state.SelectOffset(e.label,e.start,offset);
+            }
+            UI::SameLineIfActionFits("Snooze");
+            const bool snooze=UI::AvailableActionButton("Snooze",Role::Compact,offset<=10,"No future snooze target remains.");
+            UI::SameLineIfActionFits("Next");
+            const bool advance=UI::AvailableActionButton("Next",Role::Compact,bool(next),"No qualified next occurrence.");
+            if(ImGui::IsItemHovered())UI::Hint("Remind me next occurrence");
+            UI::SameLineIfActionFits("Disarm");
+            const bool disarm=UI::Button("Disarm",ImVec2(0,0),Role::Compact);
+            if(ImGui::IsItemHovered())UI::Hint("Disarm this reminder and automatic reminders for this objective until reset");
+            ImGui::PopStyleVar();
             ImGui::PopID();ImGui::PopID();
-            if(dismiss){Dismiss(e.label,e.start);continue;}
-            if(snooze)state.Snooze(e.label,e.start,Utc(),Monotonic());
+            if(disarm){Disarm(r);continue;}
+            if(advance&&next){
+                const auto event=e;
+                const auto clickNow=Utc();
+                if(next->start>clickNow&&(state.Has(next->label,next->start)||state.Add(*next,clickNow))){
+                    state.Dismiss(event.label,event.start,clickNow);continue;
+                }
+            }
+            if(snooze)state.Snooze(e.label,e.start,Utc(),Monotonic(),offset);
             ++i;
         }
     }
     ImGui::End();
-    if(!open){DismissAllVisible();Attention().Reset();}
+    if(!open){state.DismissVisible(Utc());Attention().Reset();}
 }
 }

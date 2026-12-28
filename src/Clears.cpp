@@ -1933,7 +1933,7 @@ void MaintainVaultAutoAlarms(){
             for(const auto& obj:periods[i]->objectives){
                 if((obj.claimKnown&&obj.claimed)||obj.isDone())continue;
                 if(!LV::ReminderObjective(obj)){complete=false;continue;}
-                auto occurrence=AlterEgo::VaultAssist::AutomaticOccurrence(obj.title,AlterEgo::VaultView::VaultOptions(obj,true),now,end);
+                auto occurrence=AlterEgo::VaultAssist::AutomaticSchedule(obj.title,AlterEgo::VaultView::VaultOptions(obj,true),now,end);
                 if(!occurrence)continue;
                 candidates.push_back({{account,occurrence->label,obj.id,i,end},std::move(*occurrence)});
             }
