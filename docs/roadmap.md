@@ -6,8 +6,6 @@ Outstanding engineering, investigations and proposals only. Record delivered che
 
 - [ ] **Host/provider error diagnostics (owner approved 2026-12-28):** Host #1996 qualified and privately delivered. Provider #187 passed portable tests and Windows binary qualification; GitHub Actions artifact storage quota prevented upload twice. Pending: provider artifact upload, independent verification and private delivery.
 
-- [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
-
 - [ ] **Vault refresh footer presentation (owner approved 2026-12-15):** restore the original shared activity label and daily/weekly/special freshness rows; preserve independent manual Live demand during API activity, existing API refresh status and retry details, and all acquisition/15-second cadence contracts. Exact-commit CI and verified DLL delivery pending.
 
 - [ ] **Live health presentation (owner approved 2026-12-14):** hover-only title-bar text, Nexus-only health and management controls, and privacy-safe copied report; alerts on confirmed structural or sustained operation failure and proven recovery. Exact CI and DLL delivery pending. Global report states API alternatives, not unverified per-account fallback or age; individual extended fields share their existing base-operation health.

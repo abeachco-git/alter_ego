@@ -1,5 +1,9 @@
 # Live acceptance and regression scenarios
 
+## Vault reminder objective completion — qualified DLL #1997; owner gameplay check pending
+
+- With Auto alarm off, arm the bell or a suggested-location/context-menu reminder; complete its Wizard's Vault objective without claiming, including with the main window closed. Confirm pending, visible, snoozed and Next reminders for that objective disappear on qualified completion, without affecting independent objectives. Repeat with Auto alarm enabled, through a restart and with temporarily unavailable Vault data; missing coverage must not cancel a manual reminder. Old unbound manual reminders must be disarmed and rearmed to associate their objective.
+
 ## Character-transition diagnostics — host #1996 delivered; matching provider delivery pending
 
 After installing both private candidates, rapidly switch characters, then remain in gameplay through recovery. Copy diagnostics once and verify bounded lifecycle transitions, cancelled/failed request and recovery correlation, provider stage entries matching request/generation, no raw account or character identity, and no extra normal polling. Verify ordinary stable gameplay and no meaningful frame-time regression. No paired in-game result claimed yet.
