@@ -4,7 +4,7 @@ Outstanding engineering, investigations and proposals only. Record delivered che
 
 ## Approved engineering work
 
-- [ ] **Host/provider error diagnostics (owner approved 2026-12-28):** bounded host lifecycle/read timeline and provider error-only rotating log, current-process validated log tail in Copy diagnostics; exact CI and private binary delivery pending.
+- [ ] **Host/provider error diagnostics (owner approved 2026-12-28):** Host #1996 qualified and privately delivered. Provider #187 passed portable tests and Windows binary qualification; GitHub Actions artifact storage quota prevented upload twice. Pending: provider artifact upload, independent verification and private delivery.
 
 - [ ] **Vault reminder direct interaction (owner approved 2026-12-14):** collapsed and expanded countdown/bell toggle, remove instructional location tooltip footer, direct Whisper Self icon, suppress location disclosure for guidance-only rows, preserve right-click and persistence; source candidate, exact-commit Windows qualification and verified DLL delivery pending.
 

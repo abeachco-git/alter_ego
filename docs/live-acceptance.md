@@ -1,5 +1,9 @@
 # Live acceptance and regression scenarios
 
+## Character-transition diagnostics — host #1996 delivered; matching provider delivery pending
+
+After installing both private candidates, rapidly switch characters, then remain in gameplay through recovery. Copy diagnostics once and verify bounded lifecycle transitions, cancelled/failed request and recovery correlation, provider stage entries matching request/generation, no raw account or character identity, and no extra normal polling. Verify ordinary stable gameplay and no meaningful frame-time regression. No paired in-game result claimed yet.
+
 ## Compact event reminder popup — qualified DLL #1994; owner gameplay check pending
 
 - Check the compact location/copy/whisper row, scheduled start row and single offset/Snooze/Next/Disarm action row at ordinary scale and with stacked reminders. At four minutes before the start the default becomes three minutes before; adjust through zero and up to ten minutes after, snooze and confirm the chosen relative target including restart. Confirm a shown notification survives scheduled start, periodic urgency ceases, and explicit snooze expiry can notify. Window close dismisses visible occurrences without auto suppression; Next schedules the exact next qualified occurrence; Disarm suppresses the objective through its period reset. Check copy/whisper, sound, no focus stealing, account/period changes and hidden-window behavior. Native fixtures do not establish physical playback or Nexus appearance.
