@@ -1,0 +1,149 @@
+name: One-time owner-approved Actions cleanup
+on:
+  push:
+    branches: [experiment/composable-loadouts]
+    paths: ['.github/workflows/temporary-owner-approved-actions-cleanup.yml']
+permissions:
+  actions: write
+jobs:
+  sweep-1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    outputs:
+      remaining: ${{ steps.sweep.outputs.remaining }}
+    steps: &sweep_steps
+      - name: Delete old completed runs and associated artifacts
+        id: sweep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_REPOSITORY: abeachco-git/alter_ego
+          CUTOFF: '2026-12-21T20:50:37Z'
+          PROTECT_RUNS: '50718895469 52369260944 52373896042 52377937757 50688580679 50684795893 50550637664 50541011832 50532430298 50505239804 50498839773 50498839818 50443536545 50446829089 50423700066 50381425811 50321441919'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.request
+          from collections import defaultdict
+          
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assert repo == os.environ["APPROVED_REPOSITORY"], "wrong repository"
+          base = "https://api.github.com/repos/" + repo + "/actions/"
+          token = os.environ["GH_TOKEN"]
+          keep = set(int(x) for x in os.environ["PROTECT_RUNS"].split())
+          keep.add(int(os.environ["GITHUB_RUN_ID"]))
+          cutoff = os.environ["CUTOFF"]
+          deadline = time.monotonic() + 5 * 3600 + 20 * 60
+          rate_wait = 0
+          inventory_incomplete = False
+          
+          class BudgetExhausted(Exception):
+              pass
+          
+          def request(path, method="GET"):
+              global rate_wait
+              for retry in range(4):
+                  wait = max(0, rate_wait - time.time())
+                  if time.monotonic() + wait + 45 >= deadline:
+                      raise BudgetExhausted()
+                  if wait:
+                      print(f"Rate limit wait: {int(wait)} seconds", flush=True)
+                      time.sleep(wait)
+                  req = urllib.request.Request(base + path, method=method, headers={
+                      "Authorization": "Bearer " + token,
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "owner-approved-actions-maintenance"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as resp:
+                          if int(resp.headers.get("X-RateLimit-Remaining", "100")) <= 2:
+                              rate_wait = int(resp.headers.get("X-RateLimit-Reset", str(int(time.time()) + 60))) + 5
+                          return json.load(resp) if method == "GET" else resp.status
+                  except urllib.error.HTTPError as err:
+                      if method == "DELETE" and err.code == 404:
+                          return 404
+                      if err.code == 429 or (err.code == 403 and
+                             (err.headers.get("Retry-After") or err.headers.get("X-RateLimit-Remaining") == "0")):
+                          delay = int(err.headers.get("Retry-After", "60"))
+                          reset = int(err.headers.get("X-RateLimit-Reset", "0")) if err.headers.get("X-RateLimit-Remaining") == "0" else 0
+                          rate_wait = max(time.time() + delay, reset + 5)
+                          continue
+                      raise RuntimeError(f"{method} {path}: HTTP {err.code}; stopped") from None
+              raise RuntimeError("Rate-limit retries exhausted")
+          
+          def list_all(path, key):
+              global inventory_incomplete
+              values = {}
+              for page in range(1, 501):
+                  result = request(f"{path}?per_page=100&page={page}")
+                  rows = result[key]
+                  for row in rows:
+                      values[row["id"]] = row
+                  if len(rows) < 100:
+                      if len(values) < result["total_count"]:
+                          inventory_incomplete = True
+                          print("Inventory changed during listing; only listed records will be eligible", flush=True)
+                      return list(values.values())
+              raise RuntimeError("Abnormally large inventory; stopped")
+          
+          runs = list_all("runs", "workflow_runs")
+          artifacts = list_all("artifacts", "artifacts")
+          # Keep the newest successful run for every workflow/branch, including inactive branches.
+          latest = {}
+          for r in sorted(runs, key=lambda r:r["created_at"], reverse=True):
+              if r.get("conclusion") == "success":
+                  latest.setdefault((r["workflow_id"],r.get("head_branch")),r["id"])
+          keep.update(latest.values())
+          # Do not delete a run with an artifact produced or updated inside the cutoff.
+          size = defaultdict(int)
+          for a in artifacts:
+              identity=a.get("workflow_run")
+              if not identity:
+                  continue
+              rid=identity["id"]
+              if max(a["created_at"],a["updated_at"]) >= cutoff:
+                  keep.add(rid)
+              if not a["expired"]:
+                  size[rid] += a["size_in_bytes"]
+          old = [r for r in runs if r["id"] not in keep and r["status"] == "completed"
+                 and max(r["created_at"],r["updated_at"]) < cutoff]
+          old.sort(key=lambda r:(-size[r["id"]],r["created_at"],r["id"]))
+          print(f"Inventory {len(runs)} runs, {len(artifacts)} artifacts. Eligible {len(old)} runs; estimated {sum(size[r['id']] for r in old)} artifact bytes.",flush=True)
+          count = reclaimed = 0
+          remaining = inventory_incomplete
+          try:
+              for index,r in enumerate(old):
+                  status=request(f"runs/{r['id']}","DELETE")
+                  if status == 204:
+                      count += 1
+                      reclaimed += size[r["id"]]
+                  if (index+1)%25 == 0:
+                      print(f"Processed {index+1}/{len(old)}; deleted {count}; estimated bytes reclaimed {reclaimed}",flush=True)
+                  time.sleep(0.8)
+          except BudgetExhausted:
+              remaining = True
+          print(f"Deleted {count}; estimated reclaimed {reclaimed}; remaining={remaining}",flush=True)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              print(f"remaining={str(remaining).lower()}",file=f)
+          
+          PY
+  sweep-2:
+    needs: [sweep-1]
+    if: needs.sweep-1.outputs.remaining == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    outputs:
+      remaining: ${{ steps.sweep.outputs.remaining }}
+    steps: *sweep_steps
+  sweep-3:
+    needs: [sweep-2]
+    if: needs.sweep-2.outputs.remaining == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    outputs:
+      remaining: ${{ steps.sweep.outputs.remaining }}
+    steps: *sweep_steps
