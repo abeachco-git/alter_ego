@@ -9,11 +9,15 @@ Current qualified checkpoints, not a development log. Active development is `exp
 
 ## Latest qualified experimental build
 
+[Windows #1994](https://github.com/abeachco-git/alter_ego/actions/runs/52373896042), attempt 1, runtime `a0e583bef2df7be1e2e250012c6bff1c28c3ead5`: compact three-row event reminder; scheduled-start-relative snooze with smart future-minute default and +10m limit; past-start visibility, occurrence-local dismissal, qualified Next and objective-period Disarm. Manual and automatic reminder restoration, exact occurrence deduplication and automatic period coverage remain independent. Focused native lifecycle test, exact required offline regressions, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #389, dependency #2105, ArenaNet #1269 and Wiki #896 passed.
+
+[Artifact 18081474350](https://github.com/abeachco-git/alter_ego/actions/runs/52373896042/artifacts/18081474350) independently retrieved, verified and privately delivered. DLL 1.1.2.1994, 11,272,704 bytes, SHA-256 `0bdf096cdfa6ab5762398b3225d14d1784c75d79b64b40d5a64bfdb665c26cfd`; ZIP SHA-256 `511d6d660bcf21a699b5bac509a90d0e5d0aac75024c9fd7814d5d7fab3ff543`. PE32+ x64 UCRT, GetAddonDef, embedded build/run/commit, CRC and notices verified. Owner popup layout, sound and in-game interactions pending; no provider change, main merge or release.
+
+## Earlier qualified experimental builds
+
 [Windows #1993](https://github.com/abeachco-git/alter_ego/actions/runs/52369260944), attempt 1, runtime `97d0f1bb755ba58e50d0c49dbb4d5774d0bc1c98`: logout invalidates the shared gameplay lease before the ordinary identity-sampling cadence; a newly qualified gameplay session resets ordinary prior read-unavailable backoff without retiring old in-flight ownership, malformed/action failures or structural suspensions. Map/spec-only fences, receipt validity, polling, source precedence and API reconciliation are unchanged. Focused local logout and portable Live release-policy tests passed; exact CI required offline regressions, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #388, dependency #2103, ArenaNet #1267 and Wiki #894 passed.
 
 [Artifact 18080707647](https://github.com/abeachco-git/alter_ego/actions/runs/52369260944/artifacts/18080707647) independently retrieved, verified and privately delivered. DLL 1.1.2.1993, 11,265,024 bytes, SHA-256 `d28e91ee33bab2dd5a5d30d3f69100d148ec6b61f859b353ec760f8f9c04bef6`; ZIP SHA-256 `24b20c49d11c3a672066a1faa522ecff10023ab4f8c9c4a24201493ebf38c6aa`. PE32+ x64 UCRT, GetAddonDef, embedded build/run/commit, CRC and notices verified. Owner rapid-switch gameplay verification pending; no provider change, main merge or release.
-
-## Earlier qualified experimental build
 
 [Windows #1987](https://github.com/abeachco-git/alter_ego/actions/runs/50688580679), attempt 1, runtime `1fe74646f5dc675dd600ed57fb137bbf3e85d99c`: shared automatic Inventory coverage now distinguishes positional ownership, filtered binding and independent instance/operational demand. Recorded wallet/material keys (including zero) can be covered independently of endpoint membership. Genuine uncovered keys, manual retrieval and source precedence remain unchanged. Footer activity calls the identical automatic admission helper. Focused native and syntax checks, required offline tests, ASan/UBSan, SQLite benchmark, UCRT build/distribution, lifecycle #382, dependency #2093, ArenaNet #1257 and Wiki #878 passed.
 
